@@ -1,0 +1,11 @@
+---
+source: tui/src/onboarding/gcp_tests.rs
+expression: terminal.backend().to_string()
+---
+  Choose how you want to use Orchestra.
+  Sign in with your Division account with orchestra login.
+
+> 1. Use an OpenAI API key
+     Pay for what you use
+
+  Press enter to continue
