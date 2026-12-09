@@ -1,0 +1,35 @@
+{
+  "name": "he-ro-orchestra-cli",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "description": "He-ro's terminal coding agent, based on OpenAI Codex CLI.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "orchestra": "bin/orchestra.js"
+  },
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin",
+    "native",
+    "NOTICE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tapiocaTakeshi/orchestra-cli.git",
+    "directory": "orchestra-npm"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/",
+    "tag": "next"
+  }
+}

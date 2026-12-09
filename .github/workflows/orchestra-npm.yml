@@ -1,0 +1,65 @@
+name: Orchestra npm preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/orchestra-npm.yml"
+      - "orchestra-npm/**"
+      - "scripts/pack_orchestra_npm.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TARGET: x86_64-unknown-linux-musl
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils make pkg-config libcap-dev
+      - uses: ./.github/actions/build-cargo-package-binaries
+        with:
+          target: ${{ env.TARGET }}
+          binaries: codex codex-code-mode-host codex-exec-server
+      - name: Assemble and test npm tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./orchestra-npm/package.json").version')"
+          native="${RUNNER_TEMP}/orchestra-native"
+          binaries="${CARGO_TARGET_DIR}/${TARGET}/release"
+          python3 scripts/build_codex_package.py \
+            --target "$TARGET" \
+            --package-version "$version" \
+            --package-dir "$native" \
+            --entrypoint-bin "$binaries/codex" \
+            --code-mode-host-bin "$binaries/codex-code-mode-host" \
+            --exec-server-bin "$binaries/codex-exec-server" \
+            --bwrap-bin "$binaries/bwrap" \
+            --strip all
+          scripts/pack_orchestra_npm.sh "$native" dist/orchestra-npm
+          smoke_prefix="${RUNNER_TEMP}/orchestra-smoke"
+          npm install --global --prefix "$smoke_prefix" "dist/orchestra-npm/he-ro-orchestra-cli-${version}.tgz"
+          cli="$smoke_prefix/bin/orchestra"
+          test "$("$cli" --version)" = "orchestra $version"
+          "$cli" --help
+          "$cli" exec --help
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: orchestra-npm-linux-x64
+          path: dist/orchestra-npm/*.tgz
+          if-no-files-found: error
