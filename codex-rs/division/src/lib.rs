@@ -1,8 +1,10 @@
 //! Division (Orchestra) multi-role orchestration for Codex.
 //!
 //! Stage 1 of `.division/specification.md`: the fixed role identifiers and the
-//! `.division/workflow.json` model with its validation.
+//! `.division/workflow.json` model with its validation, plus Division account sign-in
+//! ([`auth`]).
 
+pub mod auth;
 mod roles;
 mod workflow;
 

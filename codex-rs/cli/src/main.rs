@@ -9,13 +9,10 @@ use codex_app_server_daemon::RemoteControlMode as AppServerRemoteControlMode;
 use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
 use codex_cli::cloud_config;
-use codex_cli::read_access_token_from_stdin;
 use codex_cli::read_api_key_from_stdin;
 use codex_cli::run_login_status;
-use codex_cli::run_login_with_access_token;
 use codex_cli::run_login_with_api_key;
-use codex_cli::run_login_with_browser;
-use codex_cli::run_login_with_device_code;
+use codex_cli::run_login_with_division;
 use codex_cli::run_logout;
 use codex_exec::Cli as ExecCli;
 use codex_exec::Command as ExecCommand;
@@ -512,6 +509,9 @@ enum ExecpolicySubcommand {
     Check(ExecPolicyCheckCommand),
 }
 
+/// Sign in with your Division account.
+///
+/// Opens the Division website in your browser and waits for it to redirect back to the CLI.
 #[derive(Debug, Parser)]
 struct LoginCommand {
     #[clap(skip)]
@@ -519,15 +519,9 @@ struct LoginCommand {
 
     #[arg(
         long = "with-api-key",
-        help = "Read the API key from stdin (e.g. `printenv OPENAI_API_KEY | codex login --with-api-key`)"
+        help = "Read an OpenAI API key from stdin instead of signing in (e.g. `printenv OPENAI_API_KEY | orchestra login --with-api-key`)"
     )]
     with_api_key: bool,
-
-    #[arg(
-        long = "with-access-token",
-        help = "Read the access token from stdin (e.g. `printenv CODEX_ACCESS_TOKEN | codex login --with-access-token`)"
-    )]
-    with_access_token: bool,
 
     #[arg(
         long = "api-key",
@@ -539,17 +533,9 @@ struct LoginCommand {
     )]
     api_key: Option<String>,
 
+    /// Sign in with a one-time code instead of a browser redirect (for remote or headless machines).
     #[arg(long = "device-auth")]
     use_device_code: bool,
-
-    /// EXPERIMENTAL: Use custom OAuth issuer base URL (advanced)
-    /// Override the OAuth issuer base URL (advanced)
-    #[arg(long = "experimental_issuer", value_name = "URL", hide = true)]
-    issuer_base_url: Option<String>,
-
-    /// EXPERIMENTAL: Use custom OAuth client ID (advanced)
-    #[arg(long = "experimental_client-id", value_name = "CLIENT_ID", hide = true)]
-    client_id: Option<String>,
 
     #[command(subcommand)]
     action: Option<LoginSubcommand>,
@@ -1759,18 +1745,11 @@ async fn dispatch_cli(
                     run_login_status(login_cli.config_overrides).await;
                 }
                 None => {
-                    if login_cli.with_api_key && login_cli.with_access_token {
-                        eprintln!(
-                            "Choose one login credential source: --with-api-key or --with-access-token."
-                        );
+                    if login_cli.with_api_key && login_cli.use_device_code {
+                        eprintln!("Choose one login method: --with-api-key or --device-auth.");
                         std::process::exit(1);
                     } else if login_cli.use_device_code {
-                        run_login_with_device_code(
-                            login_cli.config_overrides,
-                            login_cli.issuer_base_url,
-                            login_cli.client_id,
-                        )
-                        .await;
+                        run_login_with_division(login_cli.config_overrides, true).await;
                     } else if login_cli.api_key.is_some() {
                         eprintln!(
                             "The --api-key flag is no longer supported. Pipe the key instead, e.g. `printenv OPENAI_API_KEY | codex login --with-api-key`."
@@ -1779,11 +1758,8 @@ async fn dispatch_cli(
                     } else if login_cli.with_api_key {
                         let api_key = read_api_key_from_stdin();
                         run_login_with_api_key(login_cli.config_overrides, api_key).await;
-                    } else if login_cli.with_access_token {
-                        let access_token = read_access_token_from_stdin();
-                        run_login_with_access_token(login_cli.config_overrides, access_token).await;
                     } else {
-                        run_login_with_browser(login_cli.config_overrides).await;
+                        run_login_with_division(login_cli.config_overrides, false).await;
                     }
                 }
             }

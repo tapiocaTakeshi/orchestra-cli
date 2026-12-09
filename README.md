@@ -13,7 +13,20 @@ orchestra --version
 
 ## Quick start
 
-From your project directory, run `orchestra` to start an interactive session. Use `orchestra login` for browser sign-in or `orchestra login --help` for other authentication options.
+From your project directory, run `orchestra` to start an interactive session.
+
+## Sign in with Division
+
+Orchestra CLI signs in with your [Division](https://division.he-ro.io) account. ChatGPT sign-in is not available.
+
+```sh
+orchestra login               # opens the Division website, which redirects back to the CLI
+orchestra login --device-auth # on a remote or headless machine: enter a one-time code in any browser
+orchestra login status
+orchestra logout
+```
+
+`orchestra login` starts a temporary server on `127.0.0.1`, opens `https://division.he-ro.io/orchestra/login` in your browser, and waits for the website to redirect back after you approve. The credentials are stored in `$CODEX_HOME/division_auth.json`, readable only by you. To use an OpenAI API key for the model instead, pipe it to `orchestra login --with-api-key`.
 
 ```sh
 orchestra "Explain how this project is organized"

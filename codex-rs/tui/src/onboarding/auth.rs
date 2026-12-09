@@ -266,12 +266,7 @@ impl KeyboardHandler for AuthModeWidget {
             return;
         }
         if keys::CANCEL.is_pressed(key_event) {
-            if matches!(*self.sign_in_state.read().unwrap(), SignInState::PickMode)
-                && self.highlighted_mode.is_alternative()
-            {
-                self.highlighted_mode = SignInOption::OtherMethods;
-                self.set_error(/*message*/ None);
-            } else {
+            if !matches!(*self.sign_in_state.read().unwrap(), SignInState::PickMode) {
                 self.cancel_active_attempt();
             }
         }
@@ -412,31 +407,22 @@ impl AuthModeWidget {
             .is_login_method_allowed(ForcedLoginMethod::Api)
     }
 
+    /// ChatGPT sign-in has been removed from Orchestra. Accounts sign in with
+    /// `orchestra login` (Division); this screen only configures a model provider.
     fn is_chatgpt_login_allowed(&self) -> bool {
-        self.auth_config
-            .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
+        false
     }
 
     fn displayed_sign_in_options(&self) -> Vec<SignInOption> {
-        if self.highlighted_mode.is_alternative() {
-            let mut options = vec![SignInOption::ApiKey];
-            if self.bedrock_setup_enabled {
-                options.push(SignInOption::Bedrock);
-            }
-            if self.gcp_setup_enabled {
-                options.push(SignInOption::Gcp);
-            }
-            if self.gateway_setup_enabled {
-                options.push(SignInOption::Gateway);
-            }
-            return options;
+        let mut options = vec![SignInOption::ApiKey];
+        if self.bedrock_setup_enabled {
+            options.push(SignInOption::Bedrock);
         }
-        let mut options = vec![SignInOption::ChatGpt];
-        if self.is_chatgpt_login_allowed() {
-            options.push(SignInOption::DeviceCode);
+        if self.gcp_setup_enabled {
+            options.push(SignInOption::Gcp);
         }
-        if self.is_api_login_allowed() {
-            options.push(SignInOption::OtherMethods);
+        if self.gateway_setup_enabled {
+            options.push(SignInOption::Gateway);
         }
         options
     }
@@ -445,10 +431,7 @@ impl AuthModeWidget {
         if !matches!(*self.sign_in_state.read().unwrap(), SignInState::PickMode) {
             return;
         }
-        let mut options = self.displayed_sign_in_options();
-        if !self.is_chatgpt_login_allowed() {
-            options.retain(|option| *option != SignInOption::ChatGpt);
-        }
+        let options = self.displayed_sign_in_options();
         if options.is_empty() {
             return;
         }
@@ -467,9 +450,7 @@ impl AuthModeWidget {
             return;
         }
         let options = self.displayed_sign_in_options();
-        if let Some(option) = options.get(index).copied()
-            && (option != SignInOption::ChatGpt || self.is_chatgpt_login_allowed())
-        {
+        if let Some(option) = options.get(index).copied() {
             self.highlighted_mode = option;
             self.activate_highlighted_mode(key_event);
         }
@@ -542,31 +523,23 @@ impl AuthModeWidget {
     }
 
     fn disallow_api_login(&mut self) {
-        self.highlighted_mode = SignInOption::ChatGpt;
+        self.highlighted_mode = SignInOption::ApiKey;
         self.set_error(Some(API_KEY_DISABLED_MESSAGE.to_string()));
         *self.sign_in_state.write().unwrap() = SignInState::PickMode;
         self.request_frame.schedule_frame();
     }
 
     fn render_pick_mode(&self, area: Rect, buf: &mut Buffer) {
-        let mut lines: Vec<Line> = if self.highlighted_mode.is_alternative() {
-            vec!["  Sign in another way".into(), "".into()]
-        } else if self.bedrock_setup_enabled || self.gcp_setup_enabled || self.gateway_setup_enabled
-        {
-            vec!["  Choose how you want to use Codex.".into(), "".into()]
-        } else {
-            vec![
-                Line::from(vec![
-                    "  ".into(),
-                    "Sign in with ChatGPT to use Codex as part of your paid plan".into(),
-                ]),
-                Line::from(vec![
-                    "  ".into(),
-                    "or connect an API key for usage-based billing".into(),
-                ]),
-                "".into(),
-            ]
-        };
+        let mut lines: Vec<Line> = vec![
+            "  Choose how you want to use Orchestra.".into(),
+            Line::from(vec![
+                "  ".into(),
+                "Sign in with your Division account with ".dim(),
+                "orchestra login".cyan(),
+                ".".dim(),
+            ]),
+            "".into(),
+        ];
 
         let options_start = lines.len();
         let mut compact_options = Vec::new();
@@ -678,11 +651,7 @@ impl AuthModeWidget {
 
         let options_end = lines.len();
         if !self.is_api_login_allowed() {
-            lines.push(
-                "  API key login is disabled by this workspace. Sign in with ChatGPT to continue."
-                    .dim()
-                    .into(),
-            );
+            lines.push("  API key login is disabled by this workspace.".dim().into());
             lines.push("".into());
         }
         lines.push(Line::from(vec![
@@ -690,13 +659,6 @@ impl AuthModeWidget {
             self.confirm_binding().into(),
             " to continue".dim(),
         ]));
-        if self.highlighted_mode.is_alternative() {
-            lines.push(Line::from(vec![
-                "  Press ".dim(),
-                self.cancel_binding().into(),
-                " to go back".dim(),
-            ]));
-        }
         if let Some(err) = self.error_message() {
             lines.push("".into());
             lines.push(err.red().into());
@@ -1480,7 +1442,7 @@ mod tests {
         auth_config.forced_login_method = Some(ForcedLoginMethod::Chatgpt);
         let widget = AuthModeWidget {
             request_frame: FrameRequester::test_dummy(),
-            highlighted_mode: SignInOption::ChatGpt,
+            highlighted_mode: SignInOption::ApiKey,
             activation_key_guard: None,
             error: Arc::new(RwLock::new(None)),
             sign_in_state: Arc::new(RwLock::new(SignInState::PickMode)),
@@ -1538,16 +1500,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bedrock_option_requires_feature_and_api_login_permission() {
+    async fn sign_in_menu_offers_providers_without_chatgpt() {
         let (mut widget, codex_home) = widget_forced_chatgpt().await;
         widget.auth_config.forced_login_method = None;
+        widget.highlighted_mode = SignInOption::ApiKey;
         assert_eq!(
             widget.displayed_sign_in_options(),
-            vec![
-                SignInOption::ChatGpt,
-                SignInOption::DeviceCode,
-                SignInOption::OtherMethods,
-            ]
+            vec![SignInOption::ApiKey]
         );
 
         std::fs::write(
@@ -1567,13 +1526,15 @@ mod tests {
             &widget.app_server_target,
             Feature::BedrockSetupWizard,
         );
-        widget.handle_key_event(KeyCode::Char('3').into());
         assert_eq!(
             widget.displayed_sign_in_options(),
             vec![SignInOption::ApiKey, SignInOption::Bedrock]
         );
-        widget.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         widget.move_highlight(/*delta*/ 1);
+        assert_eq!(widget.highlighted_mode, SignInOption::Bedrock);
+        // Esc no longer leads back to a ChatGPT menu.
+        widget.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(widget.highlighted_mode, SignInOption::Bedrock);
 
         let area = Rect::new(0, 0, 76, 19);
         let mut buffer = Buffer::empty(area);
@@ -1590,26 +1551,17 @@ mod tests {
         while rows.last().is_some_and(String::is_empty) {
             rows.pop();
         }
-        insta::assert_snapshot!(rows.join("\n"), @r###"
-          Choose how you want to use Codex.
+        let rendered = rows.join("\n");
+        assert!(!rendered.contains("ChatGPT"), "{rendered}");
+        assert!(rendered.contains("Choose how you want to use Orchestra."));
+        assert!(rendered.contains("orchestra login"));
+        assert!(rendered.contains("> 2. Use Amazon Bedrock"));
 
-        > 1. Sign in with ChatGPT
-             Usage included with Plus, Pro, Business, and Enterprise plans
-
-          2. Sign in with Device Code
-             Sign in from another device with a one-time code
-
-          3. Sign in another way
-             Use an API key or another provider
-
-          Press enter to continue
-        "###);
-
-        widget.auth_config.forced_login_method = Some(ForcedLoginMethod::Chatgpt);
-        assert_eq!(
-            widget.displayed_sign_in_options(),
-            vec![SignInOption::ChatGpt, SignInOption::DeviceCode]
-        );
+        widget.handle_sign_in_option(SignInOption::ChatGpt);
+        assert!(matches!(
+            &*widget.sign_in_state.read().unwrap(),
+            SignInState::PickMode
+        ));
     }
 
     #[tokio::test]
