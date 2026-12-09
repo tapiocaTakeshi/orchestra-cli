@@ -26,7 +26,9 @@ orchestra login status
 orchestra logout
 ```
 
-`orchestra login` starts a temporary server on `127.0.0.1`, opens `https://division.he-ro.io/orchestra/login` in your browser, and waits for the website to redirect back after you approve. The credentials are stored in `$CODEX_HOME/division_auth.json`, readable only by you. To use an OpenAI API key for the model instead, pipe it to `orchestra login --with-api-key`.
+`orchestra login` starts a temporary server on `127.0.0.1`, opens `https://division.he-ro.io/orchestra/login` in your browser, and waits for the website to redirect back after you approve. The credentials are stored in `$CODEX_HOME/division_auth.json`, readable only by you.
+
+Once you are signed in, model requests go through the Division API (`https://api.division.he-ro.io/v1/responses`) and use your Division credits. This requires Orchestra Plus or a higher plan. Division supports OpenAI models that have Division pricing. To use your own OpenAI API key instead, pipe it to `orchestra login --with-api-key` and set `model_provider = "openai"` in `config.toml`.
 
 ```sh
 orchestra "Explain how this project is organized"

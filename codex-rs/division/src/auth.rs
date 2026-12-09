@@ -100,6 +100,17 @@ pub enum DivisionPlan {
     Plus,
 }
 
+impl DivisionPlan {
+    /// Maps `profiles.plan`. Every paid tier (Orchestra Plus, Pro and Max)
+    /// unlocks the same features, so they all count as [`DivisionPlan::Plus`].
+    pub fn from_profile_plan(plan: Option<&str>) -> Self {
+        match plan {
+            Some("plus" | "orchestra_plus" | "orchestra_pro" | "orchestra_max") => Self::Plus,
+            _ => Self::Free,
+        }
+    }
+}
+
 /// Credentials stored in `division_auth.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DivisionAuth {
@@ -374,7 +385,10 @@ impl DeviceLogin {
     /// Requests a device code from the website. Blocking.
     pub fn start_blocking(endpoints: DivisionAuthEndpoints) -> Result<Self> {
         let response = http_client()?
-            .post(format!("{}/api/orchestra/device/start", endpoints.website_url))
+            .post(format!(
+                "{}/api/orchestra/device/start",
+                endpoints.website_url
+            ))
             .send()?;
         let ok = response.status().is_success();
         let json: DeviceStartResponse = response.json()?;
@@ -390,9 +404,10 @@ impl DeviceLogin {
                 expires_at: Instant::now() + Duration::from_secs(json.expires_in.unwrap_or(600)),
                 endpoints,
             }),
-            _ => Err(DivisionAuthError::Rejected(json.error_description.unwrap_or_else(
-                || "ログインコードを発行できませんでした。".to_string(),
-            ))),
+            _ => Err(DivisionAuthError::Rejected(
+                json.error_description
+                    .unwrap_or_else(|| "ログインコードを発行できませんでした。".to_string()),
+            )),
         }
     }
 
@@ -501,6 +516,51 @@ pub fn refresh_blocking(
     finish_session_blocking(&client, endpoints, session)
 }
 
+/// Refresh the access token when it expires within this many seconds.
+const REFRESH_MARGIN_SECS: i64 = 10 * 60;
+
+/// Returns a bearer token for the Division API from the saved credentials.
+///
+/// The Division API key is preferred because it does not expire. Otherwise the
+/// Supabase access token is used, refreshed and saved first when it is about
+/// to expire. Returns `Ok(None)` when no Division account is signed in.
+pub fn bearer_token_blocking(
+    codex_home: &Path,
+    endpoints: &DivisionAuthEndpoints,
+) -> Result<Option<String>> {
+    let Some(auth) = load_auth(codex_home)? else {
+        return Ok(None);
+    };
+    if let Some(api_key) = auth.api_key.as_deref().filter(|key| !key.is_empty()) {
+        return Ok(Some(api_key.to_string()));
+    }
+    if !access_token_expiring(&auth, now_unix()) {
+        return Ok(Some(auth.access_token));
+    }
+    let refreshed = refresh_blocking(endpoints, &auth)?;
+    save_auth(codex_home, &refreshed)?;
+    Ok(Some(
+        refreshed
+            .api_key
+            .clone()
+            .filter(|key| !key.is_empty())
+            .unwrap_or(refreshed.access_token),
+    ))
+}
+
+fn access_token_expiring(auth: &DivisionAuth, now: i64) -> bool {
+    // Without an expiry, refresh: Supabase access tokens last an hour.
+    auth.expires_at
+        .is_none_or(|expires_at| expires_at - now <= REFRESH_MARGIN_SECS)
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 /// Best-effort sign-out of the stored session on Supabase.
 pub fn sign_out_blocking(endpoints: &DivisionAuthEndpoints, auth: &DivisionAuth) -> Result<()> {
     http_client()?
@@ -571,10 +631,7 @@ fn fetch_plan_and_api_key(
     let Some(row) = rows.ok().and_then(|rows| rows.into_iter().next()) else {
         return (DivisionPlan::Free, None);
     };
-    let plan = match row.plan.as_deref() {
-        Some("plus") => DivisionPlan::Plus,
-        _ => DivisionPlan::Free,
-    };
+    let plan = DivisionPlan::from_profile_plan(row.plan.as_deref());
     (plan, row.division_api_key.filter(|key| !key.is_empty()))
 }
 
@@ -608,9 +665,9 @@ fn fetch_or_create_api_key(
         .send()?
         .error_for_status()?
         .json::<ApiKeyRow>()?;
-    created
-        .key
-        .ok_or_else(|| DivisionAuthError::Rejected("Division API がキーを返しませんでした。".into()))
+    created.key.ok_or_else(|| {
+        DivisionAuthError::Rejected("Division API がキーを返しませんでした。".into())
+    })
 }
 
 #[cfg(test)]
@@ -642,7 +699,10 @@ mod tests {
             parse_callback("/division-auth/callback?state=other&token_hash=t1", "s1"),
             CallbackOutcome::Ignore
         );
-        assert_eq!(parse_callback("/favicon.ico", "s1"), CallbackOutcome::Ignore);
+        assert_eq!(
+            parse_callback("/favicon.ico", "s1"),
+            CallbackOutcome::Ignore
+        );
         assert_eq!(
             parse_callback("/division-auth/callback?state=s1&error=access_denied", "s1"),
             CallbackOutcome::Denied("access_denied".to_string())
@@ -654,6 +714,72 @@ mod tests {
         let state = generate_state();
         assert_eq!(state.len(), 48);
         assert!(state.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn every_paid_tier_counts_as_plus() {
+        for plan in ["plus", "orchestra_plus", "orchestra_pro", "orchestra_max"] {
+            assert_eq!(
+                DivisionPlan::from_profile_plan(Some(plan)),
+                DivisionPlan::Plus
+            );
+        }
+        for plan in [None, Some("free"), Some("")] {
+            assert_eq!(DivisionPlan::from_profile_plan(plan), DivisionPlan::Free);
+        }
+    }
+
+    fn sample_auth(expires_at: Option<i64>, api_key: Option<&str>) -> DivisionAuth {
+        DivisionAuth {
+            user_id: "u".into(),
+            email: "e@example.com".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at,
+            plan: DivisionPlan::Plus,
+            api_key: api_key.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn access_token_is_refreshed_shortly_before_expiry() {
+        let now = 1_000_000;
+        assert!(!access_token_expiring(
+            &sample_auth(Some(now + 3600), None),
+            now
+        ));
+        assert!(access_token_expiring(
+            &sample_auth(Some(now + 60), None),
+            now
+        ));
+        assert!(access_token_expiring(
+            &sample_auth(Some(now - 1), None),
+            now
+        ));
+        assert!(access_token_expiring(&sample_auth(None, None), now));
+    }
+
+    #[test]
+    fn bearer_token_prefers_api_key_then_fresh_access_token() {
+        let dir = tempfile::tempdir().unwrap();
+        // Unreachable endpoints: none of these cases may need a refresh.
+        let endpoints = DivisionAuthEndpoints {
+            supabase_url: "http://127.0.0.1:9".into(),
+            ..DivisionAuthEndpoints::default()
+        };
+        assert_eq!(bearer_token_blocking(dir.path(), &endpoints).unwrap(), None);
+
+        save_auth(dir.path(), &sample_auth(Some(1), Some("ak_key"))).unwrap();
+        assert_eq!(
+            bearer_token_blocking(dir.path(), &endpoints).unwrap(),
+            Some("ak_key".to_string())
+        );
+
+        save_auth(dir.path(), &sample_auth(Some(now_unix() + 3600), None)).unwrap();
+        assert_eq!(
+            bearer_token_blocking(dir.path(), &endpoints).unwrap(),
+            Some("access".to_string())
+        );
     }
 
     #[test]
@@ -691,10 +817,7 @@ mod tests {
         let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         let redirect = Url::parse(&pairs["redirect_uri"]).unwrap();
         assert_eq!(redirect.host_str(), Some("127.0.0.1"));
-        let callback = format!(
-            "{redirect}?state={}&token_hash=tok",
-            pairs["state"]
-        );
+        let callback = format!("{redirect}?state={}&token_hash=tok", pairs["state"]);
         let handle = std::thread::spawn(move || {
             // A stray request first, then the real callback.
             let _ = reqwest::blocking::get(format!(

@@ -19,6 +19,7 @@ pub use debug_sandbox::run_command_under_windows_sandbox;
 pub use git_credential::GitCredentialArgs;
 pub use git_credential::run_git_credential;
 pub use login::read_api_key_from_stdin;
+pub use login::run_login_print_token;
 pub use login::run_login_status;
 pub use login::run_login_with_api_key;
 pub use login::run_login_with_division;

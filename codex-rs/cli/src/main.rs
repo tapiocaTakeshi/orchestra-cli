@@ -10,6 +10,7 @@ use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
 use codex_cli::cloud_config;
 use codex_cli::read_api_key_from_stdin;
+use codex_cli::run_login_print_token;
 use codex_cli::run_login_status;
 use codex_cli::run_login_with_api_key;
 use codex_cli::run_login_with_division;
@@ -545,6 +546,9 @@ struct LoginCommand {
 enum LoginSubcommand {
     /// Show login status.
     Status,
+    /// Print a bearer token for the Division API (used by the `division` model provider).
+    #[command(hide = true)]
+    PrintToken,
 }
 
 #[derive(Debug, Parser)]
@@ -1743,6 +1747,9 @@ async fn dispatch_cli(
             match login_cli.action {
                 Some(LoginSubcommand::Status) => {
                     run_login_status(login_cli.config_overrides).await;
+                }
+                Some(LoginSubcommand::PrintToken) => {
+                    run_login_print_token().await;
                 }
                 None => {
                     if login_cli.with_api_key && login_cli.use_device_code {

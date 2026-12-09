@@ -43,6 +43,7 @@ use crate::gcp::GcpModelProvider;
 use crate::models_endpoint::OpenAiModelsEndpoint;
 use crate::request_setup::resolve_request_auth;
 use crate::workspace_routing::WorkspaceRoutingContext;
+use codex_model_provider_info::DIVISION_MODEL_SLUGS;
 
 /// Current app-visible account state for a model provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -749,6 +750,19 @@ impl ModelProvider for ConfiguredModelProvider {
                 self.auth_manager.clone(),
                 model_catalog,
                 codex_models_manager::ModelOrigin::ExplicitConfig,
+            ));
+        }
+        // The Division API serves inference only, not the Codex model catalog.
+        if self.info.is_division() {
+            let mut model_catalog =
+                codex_models_manager::bundled_models_response().unwrap_or_default();
+            model_catalog
+                .models
+                .retain(|model| DIVISION_MODEL_SLUGS.contains(&model.slug.as_str()));
+            return Arc::new(StaticModelsManager::new(
+                self.auth_manager.clone(),
+                model_catalog,
+                codex_models_manager::ModelOrigin::Provider,
             ));
         }
         let endpoint = Arc::new(

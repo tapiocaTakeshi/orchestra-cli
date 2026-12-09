@@ -102,6 +102,7 @@ use codex_mcp::ResolvedMcpCatalog;
 use codex_model_provider::ChatgptBaseUrl;
 use codex_model_provider::DEFAULT_CHATGPT_BASE_URL;
 use codex_model_provider::ProviderCapabilities;
+use codex_model_provider_info::DIVISION_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
@@ -109,6 +110,7 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::division_login_exists;
 use codex_model_provider_info::merge_configured_model_providers;
 use codex_models_manager::ModelsManagerConfig;
 use codex_prompts::ResolvedModelMessages;
@@ -4309,7 +4311,7 @@ impl Config {
         let mut model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
             .or(model_provider)
             .or(cfg.model_provider)
-            .unwrap_or_else(|| OPENAI_PROVIDER_ID.to_owned());
+            .unwrap_or_else(|| default_model_provider_id(&codex_home));
         // A saved selection can name a provider defined only by the required server.
         // Use the local default to fetch policy. Sessions require the applied bundle
         // and resolve the original selection again against its providers.
@@ -5378,6 +5380,16 @@ impl Config {
         permission_profile: &PermissionProfile,
     ) -> bool {
         permission_profile_is_allowed(&self.config_layer_stack, profile_id, permission_profile)
+    }
+}
+
+/// Provider used when no `model_provider` is configured: Division once the user
+/// has signed in with `orchestra login`, otherwise OpenAI.
+fn default_model_provider_id(codex_home: &Path) -> String {
+    if division_login_exists(codex_home) {
+        DIVISION_PROVIDER_ID.to_owned()
+    } else {
+        OPENAI_PROVIDER_ID.to_owned()
     }
 }
 

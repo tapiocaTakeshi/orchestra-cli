@@ -532,7 +532,9 @@ async fn division_device_login_saves_account_and_logout_removes_it() -> Result<(
         .assert()
         .success()
         .stderr(contains("ABCD-EFGH"))
-        .stderr(contains("Successfully logged in as dev@example.com (Division Plus)"));
+        .stderr(contains(
+            "Successfully logged in as dev@example.com (Division Plus)",
+        ));
 
     let saved: Value = serde_json::from_slice(&std::fs::read(
         codex_home.path().join("division_auth.json"),

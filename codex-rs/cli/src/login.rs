@@ -9,13 +9,13 @@
 
 use codex_cloud_config::ConfigServerLoginMethod;
 use codex_core::config::Config;
+use codex_core::config::edit::ConfigEdit;
+use codex_core::config::edit::ConfigEditsBuilder;
 use codex_division::auth::BrowserLogin;
 use codex_division::auth::DeviceLogin;
 use codex_division::auth::DivisionAuth;
 use codex_division::auth::DivisionAuthEndpoints;
 use codex_division::auth::DivisionPlan;
-use codex_core::config::edit::ConfigEdit;
-use codex_core::config::edit::ConfigEditsBuilder;
 use codex_login::AuthManager;
 use codex_login::WorkloadIdentityAccount;
 use codex_login::is_workload_identity_selected;
@@ -184,7 +184,10 @@ pub async fn run_login_with_division(
         eprintln!("Error saving Division credentials: {err}");
         std::process::exit(1);
     }
-    eprintln!("{LOGIN_SUCCESS_MESSAGE} as {}", division_account_label(&auth));
+    eprintln!(
+        "{LOGIN_SUCCESS_MESSAGE} as {}",
+        division_account_label(&auth)
+    );
     std::process::exit(0);
 }
 
@@ -299,6 +302,41 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
     }
 
     secret
+}
+
+/// Prints a Division API bearer token on stdout for the `division` model
+/// provider's command auth. Exits non-zero when no Division account is signed in.
+pub async fn run_login_print_token() -> ! {
+    let codex_home = match codex_core::config::find_codex_home() {
+        Ok(codex_home) => codex_home,
+        Err(err) => {
+            eprintln!("Could not find CODEX_HOME: {err}");
+            std::process::exit(1);
+        }
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        codex_division::auth::bearer_token_blocking(
+            codex_home.as_path(),
+            &DivisionAuthEndpoints::from_env(),
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(Some(token))) => {
+            println!("{token}");
+            std::process::exit(0);
+        }
+        Ok(Ok(None)) => {
+            eprintln!("Not logged in to Division. Run `orchestra login` first.");
+        }
+        Ok(Err(err)) => {
+            eprintln!("Could not get a Division token: {err}. Run `orchestra login` again.");
+        }
+        Err(err) => {
+            eprintln!("Could not get a Division token: {err}");
+        }
+    }
+    std::process::exit(1);
 }
 
 pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
