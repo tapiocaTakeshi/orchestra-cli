@@ -301,6 +301,41 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
     secret
 }
 
+/// Prints a Division API bearer token on stdout for the `division` model
+/// provider's command auth. Exits non-zero when no Division account is signed in.
+pub async fn run_login_print_token() -> ! {
+    let codex_home = match codex_core::config::find_codex_home() {
+        Ok(codex_home) => codex_home,
+        Err(err) => {
+            eprintln!("Could not find CODEX_HOME: {err}");
+            std::process::exit(1);
+        }
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        codex_division::auth::bearer_token_blocking(
+            codex_home.as_path(),
+            &DivisionAuthEndpoints::from_env(),
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(Some(token))) => {
+            println!("{token}");
+            std::process::exit(0);
+        }
+        Ok(Ok(None)) => {
+            eprintln!("Not logged in to Division. Run `orchestra login` first.");
+        }
+        Ok(Err(err)) => {
+            eprintln!("Could not get a Division token: {err}. Run `orchestra login` again.");
+        }
+        Err(err) => {
+            eprintln!("Could not get a Division token: {err}");
+        }
+    }
+    std::process::exit(1);
+}
+
 pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
     let config = load_config_or_exit(cli_config_overrides).await;
 

@@ -35,6 +35,7 @@ use crate::amazon_bedrock::AmazonBedrockModelProvider;
 use crate::auth::ProviderAuthScope;
 use crate::auth::ResolvedProviderAuth;
 use crate::auth::auth_manager_for_provider;
+use codex_model_provider_info::DIVISION_MODEL_SLUGS;
 use crate::auth::resolve_provider_auth;
 use crate::auth::resolve_provider_auth_for_scope;
 use crate::auth::uses_fedramp_api_key;
@@ -749,6 +750,19 @@ impl ModelProvider for ConfiguredModelProvider {
                 self.auth_manager.clone(),
                 model_catalog,
                 codex_models_manager::ModelOrigin::ExplicitConfig,
+            ));
+        }
+        // The Division API serves inference only, not the Codex model catalog.
+        if self.info.is_division() {
+            let mut model_catalog =
+                codex_models_manager::bundled_models_response().unwrap_or_default();
+            model_catalog
+                .models
+                .retain(|model| DIVISION_MODEL_SLUGS.contains(&model.slug.as_str()));
+            return Arc::new(StaticModelsManager::new(
+                self.auth_manager.clone(),
+                model_catalog,
+                codex_models_manager::ModelOrigin::Provider,
             ));
         }
         let endpoint = Arc::new(

@@ -92,6 +92,29 @@ pub const AMAZON_BEDROCK_RUNTIME_PROVIDER_NAME: &str = "Amazon Bedrock Runtime";
 pub const AMAZON_BEDROCK_RUNTIME_PROVIDER_ID: &str = "amazon-bedrock-runtime";
 pub const GCP_PROVIDER_NAME: &str = "Google Cloud Vertex AI";
 pub const GCP_PROVIDER_ID: &str = "gcp";
+pub const DIVISION_PROVIDER_NAME: &str = "Division";
+pub const DIVISION_PROVIDER_ID: &str = "division";
+/// Division API that serves the OpenAI Responses API at `/v1/responses`.
+pub const DIVISION_DEFAULT_API_URL: &str = "https://api.division.he-ro.io";
+/// Overrides [`DIVISION_DEFAULT_API_URL`]. The login flow reads the same variable.
+pub const DIVISION_API_URL_ENV_VAR: &str = "ORCHESTRA_DIVISION_API_URL";
+/// Bundled models that the Division API serves (OpenAI models it lists).
+pub const DIVISION_MODEL_SLUGS: &[&str] = &[
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+];
+/// Credentials saved by `orchestra login`, relative to `CODEX_HOME`.
+/// Keep in sync with `codex_division::auth::AUTH_FILE_NAME`.
+pub const DIVISION_AUTH_FILE_NAME: &str = "division_auth.json";
+/// Hidden `orchestra login` subcommand that prints a fresh Division bearer token.
+pub const DIVISION_PRINT_TOKEN_ARGS: [&str; 2] = ["login", "print-token"];
 pub const AMAZON_BEDROCK_GPT_5_5_MODEL_ID: &str = "openai.gpt-5.5";
 pub const AMAZON_BEDROCK_GPT_5_6_SOL_MODEL_ID: &str = "openai.gpt-5.6-sol";
 pub const AMAZON_BEDROCK_GPT_6_1_SOL_MODEL_ID: &str = "openai.gpt-6.1-sol";
@@ -720,12 +743,37 @@ other non-default provider fields are not supported"
         }
     }
 
+    /// Built-in provider that sends requests through the Division API with the
+    /// Division account signed in by `orchestra login`.
+    ///
+    /// The bearer token comes from `orchestra login print-token`, run with the
+    /// current executable, which refreshes the saved session when needed.
+    pub fn create_division_provider() -> ModelProviderInfo {
+        let api_url = std::env::var(DIVISION_API_URL_ENV_VAR)
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DIVISION_DEFAULT_API_URL.to_string());
+        ModelProviderInfo {
+            name: DIVISION_PROVIDER_NAME.into(),
+            base_url: Some(format!("{api_url}/v1")),
+            auth: division_print_token_auth(),
+            requires_openai_auth: false,
+            ..Self::create_gcp_provider()
+        }
+    }
+
     /// Whether explicit Cyber programs may be selected and forwarded to this provider.
     /// Use the configured provider ID, never its user-controlled display name, for defaults.
     pub fn supports_cyber_access_programs(&self, provider_id: &str) -> bool {
         self.capabilities
             .and_then(|capabilities| capabilities.cyber_access_programs)
             .unwrap_or(provider_id == OPENAI_PROVIDER_ID)
+    }
+
+    /// Whether this is the built-in Division provider.
+    pub fn is_division(&self) -> bool {
+        self.name == DIVISION_PROVIDER_NAME
     }
 
     pub fn is_openai(&self) -> bool {
@@ -796,6 +844,7 @@ pub fn built_in_model_providers(
     let amazon_bedrock_runtime_provider =
         P::create_amazon_bedrock_runtime_provider(/*aws*/ None);
     let gcp_provider = P::create_gcp_provider();
+    let division_provider = P::create_division_provider();
 
     // Bundle OpenAI, supported cloud-hosted OpenAI backends, and local OSS providers.
     // Other compatible providers can be added through `model_providers` in config.toml.
@@ -803,6 +852,7 @@ pub fn built_in_model_providers(
         (OPENAI_PROVIDER_ID, openai_provider),
         (AMAZON_BEDROCK_PROVIDER_ID, amazon_bedrock_provider),
         (GCP_PROVIDER_ID, gcp_provider),
+        (DIVISION_PROVIDER_ID, division_provider),
         (
             AMAZON_BEDROCK_RUNTIME_PROVIDER_ID,
             amazon_bedrock_runtime_provider,
@@ -819,6 +869,25 @@ pub fn built_in_model_providers(
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
     .collect()
+}
+
+/// Command auth that runs this executable's `login print-token`.
+fn division_print_token_auth() -> Option<ModelProviderAuthInfo> {
+    let exe = std::env::current_exe().ok()?;
+    let cwd = codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(exe.parent()?).ok()?;
+    Some(ModelProviderAuthInfo {
+        command: exe.to_str()?.to_string(),
+        args: DIVISION_PRINT_TOKEN_ARGS.iter().map(|arg| (*arg).into()).collect(),
+        timeout_ms: NonZeroU64::new(30_000).unwrap_or(NonZeroU64::MIN),
+        // Supabase access tokens last an hour; print-token refreshes them early.
+        refresh_interval_ms: 300_000,
+        cwd,
+    })
+}
+
+/// Whether `orchestra login` saved Division credentials in `codex_home`.
+pub fn division_login_exists(codex_home: &std::path::Path) -> bool {
+    codex_home.join(DIVISION_AUTH_FILE_NAME).is_file()
 }
 
 /// Merge configured providers into the built-in provider catalog.
