@@ -94,7 +94,6 @@ async fn create_highlights_the_saved_gateway_until_explicitly_selected() -> colo
     )
     .await
     .map_err(color_eyre::Report::msg)?;
-    widget.handle_key_event(KeyCode::Char('3').into());
     widget.handle_key_event(KeyCode::Char('4').into());
     widget.advance_gateway_request().await;
     widget.handle_key_event(KeyCode::Down.into());

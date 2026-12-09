@@ -108,19 +108,10 @@ pub(crate) enum SignInState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SignInOption {
-    ChatGpt,
-    DeviceCode,
-    OtherMethods,
     ApiKey,
     Bedrock,
     Gcp,
     Gateway,
-}
-
-impl SignInOption {
-    fn is_alternative(self) -> bool {
-        !matches!(self, Self::ChatGpt | Self::DeviceCode | Self::OtherMethods)
-    }
 }
 
 const API_KEY_DISABLED_MESSAGE: &str = "API key login is disabled.";
@@ -157,30 +148,24 @@ pub(crate) struct ContinueInBrowserState {
 
 #[derive(Clone)]
 pub(crate) struct ContinueWithDeviceCodeState {
-    request_id: String,
     login_id: Option<String>,
     verification_url: Option<String>,
     user_code: Option<String>,
 }
 
 impl ContinueWithDeviceCodeState {
-    pub(crate) fn pending(request_id: String) -> Self {
+    #[cfg(test)]
+    pub(crate) fn pending() -> Self {
         Self {
-            request_id,
             login_id: None,
             verification_url: None,
             user_code: None,
         }
     }
 
-    pub(crate) fn ready(
-        request_id: String,
-        login_id: String,
-        verification_url: String,
-        user_code: String,
-    ) -> Self {
+    #[cfg(test)]
+    pub(crate) fn ready(login_id: String, verification_url: String, user_code: String) -> Self {
         Self {
-            request_id,
             login_id: Some(login_id),
             verification_url: Some(verification_url),
             user_code: Some(user_code),
@@ -407,12 +392,8 @@ impl AuthModeWidget {
             .is_login_method_allowed(ForcedLoginMethod::Api)
     }
 
-    /// ChatGPT sign-in has been removed from Orchestra. Accounts sign in with
-    /// `orchestra login` (Division); this screen only configures a model provider.
-    fn is_chatgpt_login_allowed(&self) -> bool {
-        false
-    }
-
+    // ChatGPT sign-in has been removed from Orchestra. Accounts sign in with
+    // `orchestra login` (Division); this screen only configures a model provider.
     fn displayed_sign_in_options(&self) -> Vec<SignInOption> {
         let mut options = vec![SignInOption::ApiKey];
         if self.bedrock_setup_enabled {
@@ -458,9 +439,7 @@ impl AuthModeWidget {
 
     fn activate_highlighted_mode(&mut self, key_event: KeyEvent) {
         let option = self.highlighted_mode;
-        if option == SignInOption::OtherMethods || option.is_alternative() {
-            self.guard_activation(key_event);
-        }
+        self.guard_activation(key_event);
         self.handle_sign_in_option(option);
     }
 
@@ -475,20 +454,6 @@ impl AuthModeWidget {
 
     fn handle_sign_in_option(&mut self, option: SignInOption) {
         match option {
-            SignInOption::OtherMethods => {
-                self.highlighted_mode = SignInOption::ApiKey;
-                self.set_error(/*message*/ None);
-            }
-            SignInOption::ChatGpt => {
-                if self.is_chatgpt_login_allowed() {
-                    self.start_chatgpt_login();
-                }
-            }
-            SignInOption::DeviceCode => {
-                if self.is_chatgpt_login_allowed() {
-                    self.start_device_code_login();
-                }
-            }
             SignInOption::ApiKey => {
                 if self.is_api_login_allowed() {
                     self.start_api_key_entry();
@@ -573,46 +538,8 @@ impl AuthModeWidget {
             vec![line1, line2]
         };
 
-        let chatgpt_description = if !self.is_chatgpt_login_allowed() {
-            "ChatGPT login is disabled"
-        } else {
-            "Usage included with Plus, Pro, Business, and Enterprise plans"
-        };
-        let device_code_description = "Sign in from another device with a one-time code";
-
         for (idx, option) in self.displayed_sign_in_options().into_iter().enumerate() {
             match option {
-                SignInOption::OtherMethods => {
-                    lines.extend(create_mode_item(
-                        idx,
-                        option,
-                        "Sign in another way",
-                        if self.bedrock_setup_enabled
-                            || self.gcp_setup_enabled
-                            || self.gateway_setup_enabled
-                        {
-                            "Use an API key or another provider"
-                        } else {
-                            "Use an OpenAI API key"
-                        },
-                    ));
-                }
-                SignInOption::ChatGpt => {
-                    lines.extend(create_mode_item(
-                        idx,
-                        option,
-                        "Sign in with ChatGPT",
-                        chatgpt_description,
-                    ));
-                }
-                SignInOption::DeviceCode => {
-                    lines.extend(create_mode_item(
-                        idx,
-                        option,
-                        "Sign in with Device Code",
-                        device_code_description,
-                    ));
-                }
                 SignInOption::ApiKey => {
                     lines.extend(create_mode_item(
                         idx,
@@ -1108,15 +1035,6 @@ impl AuthModeWidget {
         });
     }
 
-    fn start_device_code_login(&mut self) {
-        if self.handle_existing_chatgpt_login() {
-            return;
-        }
-
-        self.set_error(/*message*/ None);
-        headless_chatgpt_login::start_headless_chatgpt_login(self);
-    }
-
     pub(crate) fn on_account_login_completed(
         &mut self,
         notification: AccountLoginCompletedNotification,
@@ -1557,11 +1475,6 @@ mod tests {
         assert!(rendered.contains("orchestra login"));
         assert!(rendered.contains("> 2. Use Amazon Bedrock"));
 
-        widget.handle_sign_in_option(SignInOption::ChatGpt);
-        assert!(matches!(
-            &*widget.sign_in_state.read().unwrap(),
-            SignInState::PickMode
-        ));
     }
 
     #[tokio::test]
@@ -1622,7 +1535,6 @@ mod tests {
         *widget.error.write().unwrap() = Some("still logging in".to_string());
         *widget.sign_in_state.write().unwrap() =
             SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::ready(
-                "request-1".to_string(),
                 "login-1".to_string(),
                 "https://chatgpt.com/device".to_string(),
                 "ABCD-EFGH".to_string(),
@@ -1763,7 +1675,6 @@ mod tests {
         let (widget, _tmp) = runtime.block_on(widget_forced_chatgpt());
         *widget.sign_in_state.write().unwrap() =
             SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::ready(
-                "request-1".to_string(),
                 "login-1".to_string(),
                 "https://chatgpt.com/device".to_string(),
                 "ABCD-EFGH".to_string(),
@@ -1777,7 +1688,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (widget, _tmp) = runtime.block_on(widget_forced_chatgpt());
         *widget.sign_in_state.write().unwrap() = SignInState::ChatGptDeviceCode(
-            ContinueWithDeviceCodeState::pending("request-1".to_string()),
+            ContinueWithDeviceCodeState::pending(),
         );
 
         assert_eq!(widget.should_suppress_animations(), true);
@@ -1788,7 +1699,6 @@ mod tests {
         let (mut widget, _tmp) = widget_forced_chatgpt().await;
         *widget.sign_in_state.write().unwrap() =
             SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::ready(
-                "request-1".to_string(),
                 "login-1".to_string(),
                 "https://chatgpt.com/device".to_string(),
                 "ABCD-EFGH".to_string(),

@@ -14,10 +14,8 @@ async fn held_enter_requires_a_fresh_confirmation_to_save_a_prefilled_api_key() 
     widget.highlighted_mode = SignInOption::ApiKey;
     // Enter is still held from the previous onboarding step.
     widget.guard_activation(enter(KeyEventKind::Press));
-    widget.handle_key_event(KeyCode::Up.into());
     widget.handle_key_event(enter(KeyEventKind::Repeat));
     widget.handle_key_event(enter(KeyEventKind::Press));
-    widget.handle_key_event(KeyCode::Down.into());
     widget.handle_key_event(enter(KeyEventKind::Repeat));
     assert_eq!(widget.highlighted_mode, SignInOption::ApiKey);
     assert!(matches!(

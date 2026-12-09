@@ -68,7 +68,7 @@ async fn gcp_menu_gating_and_setup_flow() {
     widget.auth_config.forced_login_method = None;
 
     *widget.sign_in_state.write().unwrap() =
-        SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::pending("login".into()));
+        SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::pending());
     widget.handle_key_event(press(KeyCode::Char('3')));
     assert!(matches!(
         &*widget.sign_in_state.read().unwrap(),
