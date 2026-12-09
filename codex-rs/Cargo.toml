@@ -49,6 +49,7 @@ members = [
     "core-plugins",
     "diagnostics",
     "direct-tool-timing",
+    "division",
     "guardian-context",
     "hooks",
     "history",
