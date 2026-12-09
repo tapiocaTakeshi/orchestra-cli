@@ -9,13 +9,13 @@
 
 use codex_cloud_config::ConfigServerLoginMethod;
 use codex_core::config::Config;
+use codex_core::config::edit::ConfigEdit;
+use codex_core::config::edit::ConfigEditsBuilder;
 use codex_division::auth::BrowserLogin;
 use codex_division::auth::DeviceLogin;
 use codex_division::auth::DivisionAuth;
 use codex_division::auth::DivisionAuthEndpoints;
 use codex_division::auth::DivisionPlan;
-use codex_core::config::edit::ConfigEdit;
-use codex_core::config::edit::ConfigEditsBuilder;
 use codex_login::AuthManager;
 use codex_login::WorkloadIdentityAccount;
 use codex_login::is_workload_identity_selected;
@@ -184,7 +184,10 @@ pub async fn run_login_with_division(
         eprintln!("Error saving Division credentials: {err}");
         std::process::exit(1);
     }
-    eprintln!("{LOGIN_SUCCESS_MESSAGE} as {}", division_account_label(&auth));
+    eprintln!(
+        "{LOGIN_SUCCESS_MESSAGE} as {}",
+        division_account_label(&auth)
+    );
     std::process::exit(0);
 }
 

@@ -578,7 +578,11 @@ impl AuthModeWidget {
 
         let options_end = lines.len();
         if !self.is_api_login_allowed() {
-            lines.push("  API key login is disabled by this workspace.".dim().into());
+            lines.push(
+                "  API key login is disabled by this workspace."
+                    .dim()
+                    .into(),
+            );
             lines.push("".into());
         }
         lines.push(Line::from(vec![
@@ -1474,7 +1478,6 @@ mod tests {
         assert!(rendered.contains("Choose how you want to use Orchestra."));
         assert!(rendered.contains("orchestra login"));
         assert!(rendered.contains("> 2. Use Amazon Bedrock"));
-
     }
 
     #[tokio::test]
@@ -1687,9 +1690,8 @@ mod tests {
     fn auth_widget_suppresses_animations_while_requesting_device_code() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (widget, _tmp) = runtime.block_on(widget_forced_chatgpt());
-        *widget.sign_in_state.write().unwrap() = SignInState::ChatGptDeviceCode(
-            ContinueWithDeviceCodeState::pending(),
-        );
+        *widget.sign_in_state.write().unwrap() =
+            SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::pending());
 
         assert_eq!(widget.should_suppress_animations(), true);
     }

@@ -282,6 +282,8 @@ deny = [
         "codex-responses-api-proxy",
         # Temporary migration exceptions.
         "codex-otel",
+        # Division sign-in uses blocking reqwest for its Supabase calls and loopback flow.
+        "codex-division",
         # Third-party crates that own their reqwest integration. These are not part of the
         # first-party migration count above.
         "oauth2",

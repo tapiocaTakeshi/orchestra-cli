@@ -385,7 +385,10 @@ impl DeviceLogin {
     /// Requests a device code from the website. Blocking.
     pub fn start_blocking(endpoints: DivisionAuthEndpoints) -> Result<Self> {
         let response = http_client()?
-            .post(format!("{}/api/orchestra/device/start", endpoints.website_url))
+            .post(format!(
+                "{}/api/orchestra/device/start",
+                endpoints.website_url
+            ))
             .send()?;
         let ok = response.status().is_success();
         let json: DeviceStartResponse = response.json()?;
@@ -401,9 +404,10 @@ impl DeviceLogin {
                 expires_at: Instant::now() + Duration::from_secs(json.expires_in.unwrap_or(600)),
                 endpoints,
             }),
-            _ => Err(DivisionAuthError::Rejected(json.error_description.unwrap_or_else(
-                || "ログインコードを発行できませんでした。".to_string(),
-            ))),
+            _ => Err(DivisionAuthError::Rejected(
+                json.error_description
+                    .unwrap_or_else(|| "ログインコードを発行できませんでした。".to_string()),
+            )),
         }
     }
 
@@ -661,9 +665,9 @@ fn fetch_or_create_api_key(
         .send()?
         .error_for_status()?
         .json::<ApiKeyRow>()?;
-    created
-        .key
-        .ok_or_else(|| DivisionAuthError::Rejected("Division API がキーを返しませんでした。".into()))
+    created.key.ok_or_else(|| {
+        DivisionAuthError::Rejected("Division API がキーを返しませんでした。".into())
+    })
 }
 
 #[cfg(test)]
@@ -695,7 +699,10 @@ mod tests {
             parse_callback("/division-auth/callback?state=other&token_hash=t1", "s1"),
             CallbackOutcome::Ignore
         );
-        assert_eq!(parse_callback("/favicon.ico", "s1"), CallbackOutcome::Ignore);
+        assert_eq!(
+            parse_callback("/favicon.ico", "s1"),
+            CallbackOutcome::Ignore
+        );
         assert_eq!(
             parse_callback("/division-auth/callback?state=s1&error=access_denied", "s1"),
             CallbackOutcome::Denied("access_denied".to_string())
@@ -712,7 +719,10 @@ mod tests {
     #[test]
     fn every_paid_tier_counts_as_plus() {
         for plan in ["plus", "orchestra_plus", "orchestra_pro", "orchestra_max"] {
-            assert_eq!(DivisionPlan::from_profile_plan(Some(plan)), DivisionPlan::Plus);
+            assert_eq!(
+                DivisionPlan::from_profile_plan(Some(plan)),
+                DivisionPlan::Plus
+            );
         }
         for plan in [None, Some("free"), Some("")] {
             assert_eq!(DivisionPlan::from_profile_plan(plan), DivisionPlan::Free);
@@ -734,9 +744,18 @@ mod tests {
     #[test]
     fn access_token_is_refreshed_shortly_before_expiry() {
         let now = 1_000_000;
-        assert!(!access_token_expiring(&sample_auth(Some(now + 3600), None), now));
-        assert!(access_token_expiring(&sample_auth(Some(now + 60), None), now));
-        assert!(access_token_expiring(&sample_auth(Some(now - 1), None), now));
+        assert!(!access_token_expiring(
+            &sample_auth(Some(now + 3600), None),
+            now
+        ));
+        assert!(access_token_expiring(
+            &sample_auth(Some(now + 60), None),
+            now
+        ));
+        assert!(access_token_expiring(
+            &sample_auth(Some(now - 1), None),
+            now
+        ));
         assert!(access_token_expiring(&sample_auth(None, None), now));
     }
 
@@ -798,10 +817,7 @@ mod tests {
         let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         let redirect = Url::parse(&pairs["redirect_uri"]).unwrap();
         assert_eq!(redirect.host_str(), Some("127.0.0.1"));
-        let callback = format!(
-            "{redirect}?state={}&token_hash=tok",
-            pairs["state"]
-        );
+        let callback = format!("{redirect}?state={}&token_hash=tok", pairs["state"]);
         let handle = std::thread::spawn(move || {
             // A stray request first, then the real callback.
             let _ = reqwest::blocking::get(format!(

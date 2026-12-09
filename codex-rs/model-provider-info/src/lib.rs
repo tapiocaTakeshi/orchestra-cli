@@ -877,7 +877,10 @@ fn division_print_token_auth() -> Option<ModelProviderAuthInfo> {
     let cwd = codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(exe.parent()?).ok()?;
     Some(ModelProviderAuthInfo {
         command: exe.to_str()?.to_string(),
-        args: DIVISION_PRINT_TOKEN_ARGS.iter().map(|arg| (*arg).into()).collect(),
+        args: DIVISION_PRINT_TOKEN_ARGS
+            .iter()
+            .map(|arg| (*arg).into())
+            .collect(),
         timeout_ms: NonZeroU64::new(30_000).unwrap_or(NonZeroU64::MIN),
         // Supabase access tokens last an hour; print-token refreshes them early.
         refresh_interval_ms: 300_000,
