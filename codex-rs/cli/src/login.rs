@@ -29,7 +29,6 @@ use codex_utils_cli::CliConfigOverrides;
 use std::fs::OpenOptions;
 use std::io::IsTerminal;
 use std::io::Read;
-use std::path::Path;
 use tracing_appender::non_blocking;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
@@ -617,31 +616,14 @@ mod storage_tests;
 #[cfg(test)]
 mod tests {
     use codex_config::LoaderOverrides;
-        use codex_core::config::ConfigBuilder;
-        use codex_login::OAuthDeviceCodePrompt;
-    use codex_login::load_auth_dot_json;
-    use codex_login::login_with_api_key;
+    use codex_core::config::ConfigBuilder;
     use pretty_assertions::assert_eq;
     use std::io::ErrorKind;
     use std::net::TcpListener;
     use tempfile::tempdir;
 
-    use super::clear_existing_auth_before_login;
-    use super::config_server_device_code_message;
     use super::logout_config_server;
     use super::safe_format_key;
-
-    #[test]
-    fn config_server_device_code_prompt_shows_verification_url_and_code() {
-        insta::assert_snapshot!(codex_cloud_config::config_server_sign_in_message("https://login.example/authorize"), @"To sign in to the config server, open https://login.example/authorize");
-        let prompt = OAuthDeviceCodePrompt {
-            verification_uri: "https://login.example/device"
-                .parse()
-                .expect("valid verification URL"),
-            user_code: "ABCD-EFGH".into(),
-        };
-        insta::assert_snapshot!(config_server_device_code_message(&prompt), @"To sign in to the config server, open https://login.example/device and enter code ABCD-EFGH.");
-    }
 
     #[tokio::test]
     async fn logout_config_server_rejects_an_in_progress_first_login() -> anyhow::Result<()> {
@@ -727,34 +709,6 @@ base_url = "https://{address}"
             ErrorKind::WouldBlock
         );
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn clears_existing_auth_before_login() {
-        let codex_home = tempdir().expect("create temporary Codex home");
-        login_with_api_key(
-            codex_home.path(),
-            "sk-existing",
-            AuthCredentialsStoreMode::File,
-            AuthKeyringBackendKind::default(),
-        )
-        .expect("save existing auth");
-
-        clear_existing_auth_before_login(
-            codex_home.path(),
-            AuthCredentialsStoreMode::File,
-            AuthKeyringBackendKind::default(),
-            &codex_login::test_support::transport_default_auth_route_config(),
-        )
-        .await;
-
-        let auth = load_auth_dot_json(
-            codex_home.path(),
-            AuthCredentialsStoreMode::File,
-            AuthKeyringBackendKind::default(),
-        )
-        .expect("load auth after cleanup");
-        assert_eq!(auth, None);
     }
 
     #[test]

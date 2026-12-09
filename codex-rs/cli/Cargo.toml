@@ -116,6 +116,7 @@ tracing-subscriber = { workspace = true }
 unicode-segmentation = { workspace = true }
 url = { workspace = true }
 which = { workspace = true }
+webbrowser = { workspace = true }
 
 [target.'cfg(all(target_os = "linux", target_env = "musl", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 tikv-jemallocator = { workspace = true }
@@ -145,7 +146,6 @@ pretty_assertions = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 tokio-tungstenite = { workspace = true }
-webbrowser = { workspace = true }
 vt100 = { workspace = true }
 wiremock = { workspace = true }
 zstd = { workspace = true }
