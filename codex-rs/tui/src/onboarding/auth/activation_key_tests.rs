@@ -11,8 +11,10 @@ async fn held_enter_requires_a_fresh_confirmation_to_save_a_prefilled_api_key() 
     widget.auth_config.forced_login_method = None;
     let enter = |kind| KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, kind);
 
+    widget.highlighted_mode = SignInOption::ApiKey;
+    // Enter is still held from the previous onboarding step.
+    widget.guard_activation(enter(KeyEventKind::Press));
     widget.handle_key_event(KeyCode::Up.into());
-    widget.handle_key_event(enter(KeyEventKind::Press));
     widget.handle_key_event(enter(KeyEventKind::Repeat));
     widget.handle_key_event(enter(KeyEventKind::Press));
     widget.handle_key_event(KeyCode::Down.into());

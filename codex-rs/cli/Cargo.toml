@@ -59,6 +59,7 @@ codex-git-attribution = { workspace = true }
 codex-git-utils = { workspace = true }
 codex-install-context = { workspace = true }
 codex-login = { workspace = true }
+codex-division = { workspace = true }
 codex-memories-write = { workspace = true }
 codex-mcp = { workspace = true }
 codex-model-provider = { workspace = true }
@@ -144,6 +145,7 @@ pretty_assertions = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 tokio-tungstenite = { workspace = true }
+webbrowser = { workspace = true }
 vt100 = { workspace = true }
 wiremock = { workspace = true }
 zstd = { workspace = true }

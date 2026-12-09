@@ -2662,6 +2662,7 @@ dependencies = [
  "codex-config",
  "codex-core",
  "codex-core-plugins",
+ "codex-division",
  "codex-exec",
  "codex-exec-server",
  "codex-exec-server-cli",
@@ -2736,6 +2737,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "vt100",
+ "webbrowser",
  "which 8.0.0",
  "windows-sys 0.61.2",
  "wiremock",
@@ -3318,10 +3320,14 @@ name = "codex-division"
 version = "0.0.0"
 dependencies = [
  "pretty_assertions",
+ "rand 0.9.3",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "tiny_http",
+ "url",
 ]
 
 [[package]]

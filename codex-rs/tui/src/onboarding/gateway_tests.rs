@@ -37,7 +37,7 @@ async fn select_a_saved_gateway_during_sign_in() -> color_eyre::Result<()> {
     widget.gcp_setup_enabled = true;
     widget.gateway_setup_enabled = true;
 
-    widget.handle_key_event(KeyCode::Char('3').into());
+    widget.highlighted_mode = SignInOption::ApiKey;
     insta::assert_snapshot!("gateway_sign_in_menu", screen(&widget, /*height*/ 8));
     widget.handle_key_event(KeyCode::Char('4').into());
     widget.advance_gateway_request().await;

@@ -8,23 +8,19 @@
 //! support can request from users.
 
 use codex_cloud_config::ConfigServerLoginMethod;
-use codex_cloud_config::config_server_device_code_message;
-use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::Config;
+use codex_division::auth::BrowserLogin;
+use codex_division::auth::DeviceLogin;
+use codex_division::auth::DivisionAuth;
+use codex_division::auth::DivisionAuthEndpoints;
+use codex_division::auth::DivisionPlan;
 use codex_core::config::edit::ConfigEdit;
 use codex_core::config::edit::ConfigEditsBuilder;
-use codex_login::AuthKeyringBackendKind;
 use codex_login::AuthManager;
-use codex_login::AuthRouteConfig;
-use codex_login::CLIENT_ID;
-use codex_login::ServerOptions;
 use codex_login::WorkloadIdentityAccount;
 use codex_login::is_workload_identity_selected;
-use codex_login::login_with_access_token;
 use codex_login::login_with_api_key;
 use codex_login::logout_with_revoke;
-use codex_login::run_device_code_login;
-use codex_login::run_login_server;
 use codex_mcp::ema_auth_scope;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::config_types::ForcedLoginMethod;
@@ -34,7 +30,6 @@ use std::fs::OpenOptions;
 use std::io::IsTerminal;
 use std::io::Read;
 use std::path::Path;
-use std::path::PathBuf;
 use tracing_appender::non_blocking;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
@@ -42,16 +37,10 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-const CHATGPT_LOGIN_DISABLED_MESSAGE: &str =
-    "ChatGPT login is disabled. Use API key login instead.";
-const API_KEY_LOGIN_DISABLED_MESSAGE: &str =
-    "API key login is disabled. Use ChatGPT login instead.";
-const ACCESS_TOKEN_LOGIN_DISABLED_MESSAGE: &str =
-    "Access token login is disabled. Use API key login instead.";
+const API_KEY_LOGIN_DISABLED_MESSAGE: &str = "API key login is disabled by this workspace.";
 const LOGIN_SUCCESS_MESSAGE: &str = "Successfully logged in";
 const API_KEY_AUTHENTICATION_NOTICE: &str = "Authentication is checked when you send a request.";
-const DEFAULT_LOGIN_LOG_FILTER: &str =
-    "codex_cli=info,codex_core=info,codex_login=info,codex_otel::auth_storage=warn";
+const DEFAULT_LOGIN_LOG_FILTER: &str = "codex_cli=info,codex_core=info,codex_login=info,codex_division=info,codex_otel::auth_storage=warn";
 
 /// Installs a small file-backed tracing layer for direct `codex login` flows.
 ///
@@ -121,60 +110,6 @@ fn init_login_file_logging(config: &Config) -> Option<WorkerGuard> {
     Some(guard)
 }
 
-fn print_login_server_start(actual_port: u16, auth_url: &str) {
-    eprintln!(
-        "Starting local login server on http://localhost:{actual_port}.\nIf your browser did not open, navigate to this URL to authenticate:\n\n{auth_url}\n\nOn a remote or headless machine? Use `codex login --device-auth` instead."
-    );
-}
-
-async fn clear_existing_auth_before_login(
-    codex_home: &Path,
-    auth_credentials_store_mode: AuthCredentialsStoreMode,
-    auth_keyring_backend_kind: AuthKeyringBackendKind,
-    auth_route_config: &AuthRouteConfig,
-) {
-    if let Err(err) = logout_with_revoke(
-        codex_home,
-        auth_credentials_store_mode,
-        auth_keyring_backend_kind,
-        auth_route_config,
-    )
-    .await
-    {
-        tracing::warn!("failed to clear existing auth before login: {err}");
-    }
-}
-
-pub async fn login_with_chatgpt(
-    codex_home: PathBuf,
-    forced_chatgpt_workspace_id: Option<Vec<String>>,
-    cli_auth_credentials_store_mode: AuthCredentialsStoreMode,
-    auth_keyring_backend_kind: AuthKeyringBackendKind,
-    auth_route_config: AuthRouteConfig,
-) -> std::io::Result<()> {
-    clear_existing_auth_before_login(
-        &codex_home,
-        cli_auth_credentials_store_mode,
-        auth_keyring_backend_kind,
-        &auth_route_config,
-    )
-    .await;
-
-    let opts = ServerOptions::new(
-        codex_home,
-        CLIENT_ID.to_string(),
-        forced_chatgpt_workspace_id,
-        cli_auth_credentials_store_mode,
-        auth_keyring_backend_kind,
-        auth_route_config,
-    );
-    let server = run_login_server(opts)?;
-
-    print_login_server_start(server.actual_port, &server.auth_url);
-
-    server.block_until_done().await
-}
-
 /// Signs into the config server if needed, then reloads configuration.
 async fn sign_in_to_config_server_and_reload_config(
     config: &mut Config,
@@ -219,115 +154,86 @@ fn finish_login(result: std::io::Result<()>) -> ! {
     }
 }
 
-async fn ensure_config_server_resolution_current(
-    cli_config_overrides: &CliConfigOverrides,
-    resolution: &codex_config::ConfigServerResolution,
-) -> std::io::Result<()> {
-    let overrides = cli_config_overrides
-        .parse_overrides()
-        .map_err(std::io::Error::other)?;
-    let current = Config::load_with_cli_overrides(overrides).await?;
-    let routes = current.auth_route_config();
-    let factory = routes.bootstrap_http_client_factory();
-    if current
-        .config_layer_stack
-        .requirements_toml()
-        .config_server
-        .as_ref()
-        != Some(&resolution.configured)
-        || factory.outbound_proxy_policy() != resolution.outbound_proxy_policy
-        || factory.allows_system_proxy_fallback() != resolution.system_proxy_fallback
-    {
-        return Err(std::io::Error::other(
-            "Config server settings changed during sign-in. Run codex login again.",
-        ));
-    }
-    Ok(())
-}
-
-async fn run_interactive_login<F>(
+/// Signs in with a Division account on the Division website.
+///
+/// By default this opens the browser and waits for the website to redirect back to a loopback
+/// server (`http://127.0.0.1:<port>/division-auth/callback`). With `device_code`, it prints a code
+/// to enter on the website instead, for machines without a local browser.
+pub async fn run_login_with_division(
     cli_config_overrides: CliConfigOverrides,
-    config_server_login_method: ConfigServerLoginMethod,
-    chatgpt_login: impl FnOnce(Config) -> F,
-) -> !
-where
-    F: std::future::Future<Output = std::io::Result<()>>,
-{
-    let config = load_config_or_exit(cli_config_overrides.clone()).await;
-    let Some(server) = config
-        .config_layer_stack
-        .requirements_toml()
-        .config_server
-        .as_ref()
-    else {
-        let _login_log_guard = init_login_file_logging(&config);
-        finish_login(chatgpt_login(config).await);
+    device_code: bool,
+) -> ! {
+    let config = load_config_or_exit(cli_config_overrides).await;
+    let _login_log_guard = init_login_file_logging(&config);
+    let codex_home = config.codex_home.to_path_buf();
+    let endpoints = DivisionAuthEndpoints::from_env();
+    tracing::info!(device_code, "starting Division login flow");
+
+    let result = if device_code {
+        run_division_device_login(endpoints).await
+    } else {
+        run_division_browser_login(endpoints).await
     };
-
-    let network = codex_app_server::in_process::EmbeddedNetworkPolicy::load(
-        &codex_config::LoaderOverrides::default(),
-    )
-    .await;
-    let result = codex_cloud_config::login_to_config_server(
-        network.bind_bootstrap_auth(config.auth_config()),
-        server,
-        config_server_login_method,
-        async |resolution| {
-            ensure_config_server_resolution_current(&cli_config_overrides, resolution).await?;
-            network.refresh_local(&Default::default()).await
-        },
-        async |loader| {
-            let resolution = loader.config_server_resolution().cloned().ok_or_else(|| {
-                std::io::Error::other("Config server resolution missing during sign-in")
-            })?;
-            let overrides = cli_config_overrides
-                .parse_overrides()
-                .map_err(std::io::Error::other)?;
-            let loaded = codex_core::config::ConfigBuilder::default()
-                .codex_home(config.codex_home.to_path_buf())
-                .cli_overrides(overrides)
-                .cloud_config_bundle(loader)
-                .build_with_validation(|_, _, stack| stack.ensure_config_server_applied())
-                .await?;
-            loaded.validate_windows_mxc_requirement()?;
-            loaded.auth_config().validate()?;
-            ensure_config_server_resolution_current(&cli_config_overrides, &resolution).await?;
-            Ok(loaded)
-        },
-    )
-    .await;
-    let _login_log_guard = init_login_file_logging(result.as_ref().unwrap_or(&config));
-    finish_login(result.map(|_| ()))
-}
-
-pub async fn run_login_with_browser(cli_config_overrides: CliConfigOverrides) -> ! {
-    let chatgpt_login = |config: Config| async move {
-        tracing::info!("starting browser login flow");
-
-        if !config
-            .auth_config()
-            .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
-        {
-            eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
+    let auth = match result {
+        Ok(auth) => auth,
+        Err(err) => {
+            eprintln!("Error logging in: {err}");
             std::process::exit(1);
         }
-
-        let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
-        login_with_chatgpt(
-            config.codex_home.to_path_buf(),
-            effective_chatgpt_workspaces,
-            config.cli_auth_credentials_store_mode,
-            config.auth_keyring_backend_kind(),
-            config.auth_route_config(),
-        )
-        .await
     };
-    run_interactive_login(
-        cli_config_overrides,
-        ConfigServerLoginMethod::Browser,
-        chatgpt_login,
-    )
-    .await
+    if let Err(err) = codex_division::auth::save_auth(&codex_home, &auth) {
+        eprintln!("Error saving Division credentials: {err}");
+        std::process::exit(1);
+    }
+    eprintln!("{LOGIN_SUCCESS_MESSAGE} as {}", division_account_label(&auth));
+    std::process::exit(0);
+}
+
+async fn run_division_browser_login(
+    endpoints: DivisionAuthEndpoints,
+) -> codex_division::auth::Result<DivisionAuth> {
+    let login = BrowserLogin::start(endpoints)?;
+    let url = login.login_url().to_string();
+    let opened = webbrowser::open(&url).is_ok();
+    if opened {
+        eprintln!("Opening the Division sign-in page in your browser.");
+    }
+    eprintln!(
+        "If your browser did not open, open this URL to sign in:\n\n{url}\n\nOn a remote or headless machine? Use `orchestra login --device-auth` instead."
+    );
+    run_blocking(move || login.wait_blocking()).await
+}
+
+async fn run_division_device_login(
+    endpoints: DivisionAuthEndpoints,
+) -> codex_division::auth::Result<DivisionAuth> {
+    let login = run_blocking(move || DeviceLogin::start_blocking(endpoints)).await?;
+    eprintln!(
+        "Open this page in any browser and sign in with your Division account:\n\n  {}\n\nThen enter this code:\n\n  {}\n\n(Or open {} directly.)\nWaiting for approval...",
+        login.verification_uri, login.user_code, login.verification_uri_complete
+    );
+    run_blocking(move || login.wait_blocking()).await
+}
+
+async fn run_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> codex_division::auth::Result<T> + Send + 'static,
+) -> codex_division::auth::Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| codex_division::auth::DivisionAuthError::Cancelled)?
+}
+
+fn division_account_label(auth: &DivisionAuth) -> String {
+    let plan = match auth.plan {
+        DivisionPlan::Free => "Free",
+        DivisionPlan::Plus => "Plus",
+    };
+    let who = if auth.email.is_empty() {
+        auth.user_id.as_str()
+    } else {
+        auth.email.as_str()
+    };
+    format!("{who} (Division {plan})")
 }
 
 pub async fn run_login_with_api_key(
@@ -363,59 +269,11 @@ pub async fn run_login_with_api_key(
     }
 }
 
-pub async fn run_login_with_access_token(
-    cli_config_overrides: CliConfigOverrides,
-    access_token: String,
-) -> ! {
-    let config = load_managed_login_config_or_exit(cli_config_overrides).await;
-    let _login_log_guard = init_login_file_logging(&config);
-    tracing::info!("starting access token login flow");
-
-    if !config
-        .auth_config()
-        .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
-    {
-        eprintln!("{ACCESS_TOKEN_LOGIN_DISABLED_MESSAGE}");
-        std::process::exit(1);
-    }
-
-    let auth_route_config = config.auth_route_config();
-    let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
-    match login_with_access_token(
-        &config.codex_home,
-        &access_token,
-        config.cli_auth_credentials_store_mode,
-        effective_chatgpt_workspaces.as_deref(),
-        Some(&config.chatgpt_base_url),
-        config.auth_keyring_backend_kind(),
-        &auth_route_config,
-    )
-    .await
-    {
-        Ok(_) => {
-            eprintln!("{LOGIN_SUCCESS_MESSAGE}");
-            std::process::exit(0);
-        }
-        Err(e) => {
-            eprintln!("Error logging in with access token: {e}");
-            std::process::exit(1);
-        }
-    }
-}
-
 pub fn read_api_key_from_stdin() -> String {
     read_stdin_secret(
         "--with-api-key expects the API key on stdin. Try piping it, e.g. `printenv OPENAI_API_KEY | codex login --with-api-key`.",
         "Reading API key from stdin...",
         "No API key provided via stdin.",
-    )
-}
-
-pub fn read_access_token_from_stdin() -> String {
-    read_stdin_secret(
-        "--with-access-token expects the access token on stdin. Try piping it, e.g. `printenv CODEX_ACCESS_TOKEN | codex login --with-access-token`.",
-        "Reading access token from stdin...",
-        "No access token provided via stdin.",
     )
 }
 
@@ -444,133 +302,23 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
     secret
 }
 
-/// Login using the OAuth device code flow.
-pub async fn run_login_with_device_code(
-    cli_config_overrides: CliConfigOverrides,
-    issuer_base_url: Option<String>,
-    client_id: Option<String>,
-) -> ! {
-    let chatgpt_login = |config: Config| async move {
-        tracing::info!("starting device code login flow");
-        if !config
-            .auth_config()
-            .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
-        {
-            eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
-            std::process::exit(1);
-        }
-        let auth_route_config = config.auth_route_config();
-        clear_existing_auth_before_login(
-            &config.codex_home,
-            config.cli_auth_credentials_store_mode,
-            config.auth_keyring_backend_kind(),
-            &auth_route_config,
-        )
-        .await;
-        let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
-        let mut opts = ServerOptions::new(
-            config.codex_home.to_path_buf(),
-            client_id.unwrap_or(CLIENT_ID.to_string()),
-            effective_chatgpt_workspaces,
-            config.cli_auth_credentials_store_mode,
-            config.auth_keyring_backend_kind(),
-            auth_route_config,
-        );
-        if let Some(iss) = issuer_base_url {
-            opts.issuer = iss;
-        }
-        run_device_code_login(opts).await
-    };
-    run_interactive_login(
-        cli_config_overrides,
-        ConfigServerLoginMethod::DeviceCode {
-            browser_fallback: None,
-            present: |prompt| eprintln!("{}", config_server_device_code_message(prompt)),
-        },
-        chatgpt_login,
-    )
-    .await
-}
-
-/// Prefers device-code login (with `open_browser = false`) when headless environment is detected, but keeps
-/// `codex login` working in environments where device-code may be disabled/feature-gated.
-/// If `run_device_code_login` returns `ErrorKind::NotFound` ("device-code unsupported"), this
-/// falls back to starting the local browser login server.
-pub async fn run_login_with_device_code_fallback_to_browser(
-    cli_config_overrides: CliConfigOverrides,
-    issuer_base_url: Option<String>,
-    client_id: Option<String>,
-) -> ! {
-    let config = load_config_or_exit(cli_config_overrides).await;
-    let _login_log_guard = init_login_file_logging(&config);
-    tracing::info!("starting login flow with device code fallback");
-    if !config
-        .auth_config()
-        .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
-    {
-        eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
-        std::process::exit(1);
-    }
-    let auth_route_config = config.auth_route_config();
-    clear_existing_auth_before_login(
-        &config.codex_home,
-        config.cli_auth_credentials_store_mode,
-        config.auth_keyring_backend_kind(),
-        &auth_route_config,
-    )
-    .await;
-
-    let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
-    let mut opts = ServerOptions::new(
-        config.codex_home.to_path_buf(),
-        client_id.unwrap_or(CLIENT_ID.to_string()),
-        effective_chatgpt_workspaces,
-        config.cli_auth_credentials_store_mode,
-        config.auth_keyring_backend_kind(),
-        auth_route_config,
-    );
-    if let Some(iss) = issuer_base_url {
-        opts.issuer = iss;
-    }
-    opts.open_browser = false;
-
-    match run_device_code_login(opts.clone()).await {
-        Ok(()) => {
-            eprintln!("{LOGIN_SUCCESS_MESSAGE}");
-            std::process::exit(0);
-        }
-        Err(e) => {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                eprintln!("Device code login is not enabled; falling back to browser login.");
-                match run_login_server(opts) {
-                    Ok(server) => {
-                        print_login_server_start(server.actual_port, &server.auth_url);
-                        match server.block_until_done().await {
-                            Ok(()) => {
-                                eprintln!("{LOGIN_SUCCESS_MESSAGE}");
-                                std::process::exit(0);
-                            }
-                            Err(e) => {
-                                eprintln!("Error logging in: {e}");
-                                std::process::exit(1);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Error logging in: {e}");
-                        std::process::exit(1);
-                    }
-                }
-            } else {
-                eprintln!("Error logging in with device code: {e}");
-                std::process::exit(1);
-            }
-        }
-    }
-}
-
 pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
     let config = load_config_or_exit(cli_config_overrides).await;
+
+    match codex_division::auth::load_auth(&config.codex_home) {
+        Ok(Some(auth)) => {
+            eprintln!(
+                "Logged in using Division account - {}",
+                division_account_label(&auth)
+            );
+            std::process::exit(0);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("Error reading Division credentials: {err}");
+            std::process::exit(1);
+        }
+    }
 
     if is_workload_identity_selected() {
         match AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await {
@@ -754,6 +502,26 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
     };
     drop(enterprise_guard);
 
+    let division_logged_out = match codex_division::auth::load_auth(&config.codex_home) {
+        Ok(Some(auth)) => {
+            let endpoints = DivisionAuthEndpoints::from_env();
+            // Best-effort revocation; the local credentials are removed either way.
+            let _ = tokio::task::spawn_blocking(move || {
+                codex_division::auth::sign_out_blocking(&endpoints, &auth)
+            })
+            .await;
+            match codex_division::auth::delete_auth(&config.codex_home) {
+                Ok(removed) => removed,
+                Err(err) => {
+                    eprintln!("Error removing Division credentials: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Ok(None) => false,
+        Err(_) => codex_division::auth::delete_auth(&config.codex_home).unwrap_or(false),
+    };
+
     let cleared_bedrock_config =
         if let Some(paths) = ConfigEditsBuilder::bedrock_provider_config_paths_to_clear(&config) {
             let edits = paths
@@ -779,7 +547,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
             std::process::exit(1);
         }
     };
-    if logged_out || config_server_logged_out || cleared_bedrock_config {
+    if logged_out || division_logged_out || config_server_logged_out || cleared_bedrock_config {
         eprintln!("Successfully logged out");
     } else {
         eprintln!("Not logged in");
@@ -849,10 +617,8 @@ mod storage_tests;
 #[cfg(test)]
 mod tests {
     use codex_config::LoaderOverrides;
-    use codex_config::types::AuthCredentialsStoreMode;
-    use codex_core::config::ConfigBuilder;
-    use codex_login::AuthKeyringBackendKind;
-    use codex_login::OAuthDeviceCodePrompt;
+        use codex_core::config::ConfigBuilder;
+        use codex_login::OAuthDeviceCodePrompt;
     use codex_login::load_auth_dot_json;
     use codex_login::login_with_api_key;
     use pretty_assertions::assert_eq;
