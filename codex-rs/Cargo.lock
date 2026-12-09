@@ -3314,6 +3314,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-division"
+version = "0.0.0"
+dependencies = [
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "codex-environment-id"
 version = "0.0.0"
 dependencies = [
