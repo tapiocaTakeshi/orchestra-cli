@@ -1,7 +1,12 @@
-name: Orchestra npm preview
+name: Orchestra npm release
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the tarball to npm (skipped if the version is already published)"
+        type: boolean
+        default: true
   push:
     branches: [main]
     paths:
@@ -63,3 +68,40 @@ jobs:
           name: orchestra-npm-linux-x64
           path: dist/orchestra-npm/*.tgz
           if-no-files-found: error
+
+  publish:
+    needs: pack
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 24.22.3
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: orchestra-npm-linux-x64
+          path: dist
+      - name: Publish to npm
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          tarball="$(ls dist/*.tgz)"
+          name="$(tar -xOzf "$tarball" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')"
+          version="$(tar -xOzf "$tarball" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
+          if npm view "${name}@${version}" version >/dev/null 2>&1; then
+            echo "::notice::${name}@${version} is already on npm; bump orchestra-npm/package.json to publish a new version."
+            exit 0
+          fi
+          # Uses npm trusted publishing (OIDC) when it is configured for this
+          # workflow, otherwise the NPM_TOKEN secret.
+          npm publish "$tarball" --provenance --access public --tag latest
+          echo "::notice::Published ${name}@${version} with the latest tag."
