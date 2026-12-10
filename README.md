@@ -2,18 +2,18 @@
 
 Orchestra CLI is He-ro's terminal coding agent, derived from [OpenAI Codex CLI](https://github.com/openai/codex). It runs in your project directory, where you can ask it to read and edit files, run commands, and review changes.
 
-## npm preview
+## Install with npm
 
-The npm preview targets Linux x86-64, including x86-64 WSL2, with Node.js 24.22.1 or later. Install it from the `next` channel.
+The npm package supports Linux x86-64, including x86-64 WSL2, with Node.js 24.22.1 or later.
 
 ```sh
-npm install -g he-ro-orchestra-cli@next
+npm install -g he-ro-orchestra-cli
 orchestra --version
 ```
 
-### Publishing a new preview
+### Publishing a new version
 
-The [`Orchestra npm preview`](.github/workflows/orchestra-npm.yml) workflow builds the Linux x86-64 tarball, tests it, and publishes it to npm with the `next` tag. To release a new version, raise `version` in [`orchestra-npm/package.json`](orchestra-npm/package.json) and merge to `main`, or run the workflow by hand from the Actions tab. A version that is already on npm is skipped.
+The [`Orchestra npm release`](.github/workflows/orchestra-npm.yml) workflow builds the Linux x86-64 tarball, tests it, and publishes it to npm with the `latest` tag. To release a new version, raise `version` in [`orchestra-npm/package.json`](orchestra-npm/package.json) and merge to `main`, or run the workflow by hand from the Actions tab. A version that is already on npm is skipped.
 
 The workflow publishes with npm trusted publishing when it is set up for `tapiocaTakeshi/orchestra-cli` and `orchestra-npm.yml` in the package's npm settings. Otherwise it uses an npm automation token stored as the `NPM_TOKEN` repository secret.
 

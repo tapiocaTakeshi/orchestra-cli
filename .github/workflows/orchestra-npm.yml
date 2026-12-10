@@ -1,4 +1,4 @@
-name: Orchestra npm preview
+name: Orchestra npm release
 
 on:
   workflow_dispatch:
@@ -103,5 +103,5 @@ jobs:
           fi
           # Uses npm trusted publishing (OIDC) when it is configured for this
           # workflow, otherwise the NPM_TOKEN secret.
-          npm publish "$tarball" --provenance --access public --tag next
-          echo "::notice::Published ${name}@${version} with the next tag."
+          npm publish "$tarball" --provenance --access public --tag latest
+          echo "::notice::Published ${name}@${version} with the latest tag."
