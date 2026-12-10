@@ -4,12 +4,18 @@ Orchestra CLI is He-ro's terminal coding agent, derived from [OpenAI Codex CLI](
 
 ## npm preview
 
-The first npm preview targets Linux x86-64, including x86-64 WSL2, with Node.js 24.22.1 or later. Once the preview is published, install it on the `next` channel.
+The npm preview targets Linux x86-64, including x86-64 WSL2, with Node.js 24.22.1 or later. Install it from the `next` channel.
 
 ```sh
 npm install -g he-ro-orchestra-cli@next
 orchestra --version
 ```
+
+### Publishing a new preview
+
+The [`Orchestra npm preview`](.github/workflows/orchestra-npm.yml) workflow builds the Linux x86-64 tarball, tests it, and publishes it to npm with the `next` tag. To release a new version, raise `version` in [`orchestra-npm/package.json`](orchestra-npm/package.json) and merge to `main`, or run the workflow by hand from the Actions tab. A version that is already on npm is skipped.
+
+The workflow publishes with npm trusted publishing when it is set up for `tapiocaTakeshi/orchestra-cli` and `orchestra-npm.yml` in the package's npm settings. Otherwise it uses an npm automation token stored as the `NPM_TOKEN` repository secret.
 
 ## Quick start
 
