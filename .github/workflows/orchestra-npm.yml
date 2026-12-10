@@ -76,7 +76,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
 
     steps:
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -101,7 +100,7 @@ jobs:
             echo "::notice::${name}@${version} is already on npm; bump orchestra-npm/package.json to publish a new version."
             exit 0
           fi
-          # Uses npm trusted publishing (OIDC) when it is configured for this
-          # workflow, otherwise the NPM_TOKEN secret.
-          npm publish "$tarball" --provenance --access public --tag latest
+          # Publishes with the NPM_TOKEN secret. The job has no id-token
+          # permission, so npm does not attempt trusted publishing (OIDC).
+          npm publish "$tarball" --access public --tag latest
           echo "::notice::Published ${name}@${version} with the latest tag."
