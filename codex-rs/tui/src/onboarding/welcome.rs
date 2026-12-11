@@ -1,11 +1,14 @@
 //! Shared welcome header for the existing sign-in and Bedrock onboarding pickers.
-//! The logo occupies a fixed stage so its motion never shifts the choices below it.
+//! A big red "ORCHESTRA CLI" banner sits on top when the terminal is wide enough.
 
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::prelude::Widget;
+use ratatui::style::Color;
+use ratatui::style::Modifier;
+use ratatui::style::Style;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::Clear;
@@ -25,11 +28,6 @@ use crate::tui::FrameRequester;
 use crate::tui::TuiEvent;
 
 use super::onboarding_screen::StepState;
-
-const MIN_ANIMATION_HEIGHT: u16 = 41;
-const MIN_ANIMATION_WIDTH: u16 = 64;
-const ANIMATION_WIDTH: u16 = 60;
-const ANIMATION_HEIGHT: u16 = 21;
 
 pub(crate) struct WelcomeWidget {
     pub is_logged_in: bool,
@@ -102,44 +100,94 @@ impl WidgetRef for &WelcomeWidget {
     fn render_ref(&self, area: Rect, buf: &mut Buffer) {
         Clear.render(area, buf);
         let layout_area = self.layout_area.get().unwrap_or(area);
-        // Skip the animation entirely when the viewport is too small so we don't clip frames.
-        let show_animation = self.animations_enabled
-            && self.presentation.get() != Presentation::Hidden
-            && layout_area.height >= MIN_ANIMATION_HEIGHT
-            && layout_area.width >= MIN_ANIMATION_WIDTH;
+        let show_banner = layout_area.width >= BANNER_MIN_WIDTH;
 
-        let presentation = if !show_animation {
-            Presentation::Hidden
-        } else if !self.focused.get() {
-            Presentation::Faded
-        } else {
-            self.presentation.get()
-        };
-        let stage = Rect::new(area.x, area.y, ANIMATION_WIDTH, ANIMATION_HEIGHT);
-        if let Some(delay) = self
-            .animation
-            .borrow_mut()
-            .render_in(stage, buf, presentation)
-        {
-            self.request_frame.schedule_frame_in(delay);
-        }
-
-        let logo_rows = if show_animation {
-            ANIMATION_HEIGHT + 1
+        let banner_rows = if show_banner {
+            render_banner(area, buf);
+            BANNER_HEIGHT + 1
         } else {
             0
         };
-        let mut lines: Vec<Line> = vec![Line::default(); usize::from(logo_rows)];
+        let mut lines: Vec<Line> = vec![Line::default(); usize::from(banner_rows)];
+        if !show_banner {
+            lines.push(Line::from(vec!["  ".into(), "ORCHESTRA CLI".red().bold()]));
+            lines.push(Line::default());
+        }
         lines.push(Line::from(vec![
             "  ".into(),
             "Welcome to ".into(),
-            "Codex".bold(),
-            ", OpenAI's command-line coding agent".into(),
+            "Orchestra CLI".red().bold(),
+            ", He-ro's command-line coding agent".into(),
         ]));
 
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .render(area, buf);
+    }
+}
+
+/// Pixel rows for the big "ORCHESTRA CLI" banner, one string per row.
+/// `#` is a lit pixel; everything else is empty.
+const BANNER_GLYPHS: &[[&str; 5]] = &[
+    ["#   ", " #  ", "  # ", " #  ", "#   "],
+    ["  ", "  ", "  ", "  ", "  "],
+    [" ### ", "#   #", "#   #", "#   #", " ### "],
+    ["#### ", "#   #", "#### ", "#  # ", "#   #"],
+    [" ####", "#    ", "#    ", "#    ", " ####"],
+    ["#   #", "#   #", "#####", "#   #", "#   #"],
+    ["#####", "#    ", "#### ", "#    ", "#####"],
+    [" ####", "#    ", " ### ", "    #", "#### "],
+    ["#####", "  #  ", "  #  ", "  #  ", "  #  "],
+    ["#### ", "#   #", "#### ", "#  # ", "#   #"],
+    [" ### ", "#   #", "#####", "#   #", "#   #"],
+    ["  ", "  ", "  ", "  ", "  "],
+    [" ####", "#    ", "#    ", "#    ", " ####"],
+    ["#    ", "#    ", "#    ", "#    ", "#####"],
+    ["###", " # ", " # ", " # ", "###"],
+];
+const BANNER_LEFT: u16 = 2;
+const BANNER_GLYPH_ROWS: u16 = 5;
+/// Glyph rows plus one row of drop shadow.
+const BANNER_HEIGHT: u16 = BANNER_GLYPH_ROWS + 1;
+const BANNER_MIN_WIDTH: u16 = 84;
+
+/// Collect the lit pixels of the banner as (column, row) offsets.
+fn banner_pixels() -> Vec<(u16, u16)> {
+    let mut pixels = Vec::new();
+    let mut x = 0u16;
+    for glyph in BANNER_GLYPHS {
+        let mut width = 0u16;
+        for (y, row) in glyph.iter().enumerate() {
+            width = width.max(row.chars().count() as u16);
+            for (dx, ch) in row.chars().enumerate() {
+                if ch == '#' {
+                    pixels.push((x + dx as u16, y as u16));
+                }
+            }
+        }
+        x += width + 1;
+    }
+    pixels
+}
+
+/// Draw the red block-letter banner with a dark red drop shadow.
+fn render_banner(area: Rect, buf: &mut Buffer) {
+    let pixels = banner_pixels();
+    let mut put = |dx: u16, dy: u16, style: Style| {
+        let x = area.x + BANNER_LEFT + dx;
+        let y = area.y + dy;
+        if x < area.right() && y < area.bottom() {
+            buf[(x, y)].set_symbol("\u{2588}").set_style(style);
+        }
+    };
+    // 256-colour dark red (#5f0000) keeps the shadow subtle behind the red letters.
+    let shadow = Style::default().fg(Color::Indexed(52));
+    for &(dx, dy) in &pixels {
+        put(dx + 1, dy + 1, shadow);
+    }
+    let lit = Style::default().fg(Color::Red).add_modifier(Modifier::BOLD);
+    for &(dx, dy) in &pixels {
+        put(dx, dy, lit);
     }
 }
 
@@ -170,36 +218,37 @@ mod tests {
     }
 
     #[test]
-    fn welcome_renders_animation_on_first_draw() {
+    fn welcome_renders_banner_when_wide() {
         let widget = WelcomeWidget::new(
             /*is_logged_in*/ false,
             FrameRequester::test_dummy(),
             /*animations_enabled*/ true,
         );
-        let area = Rect::new(0, 0, MIN_ANIMATION_WIDTH, MIN_ANIMATION_HEIGHT);
+        let area = Rect::new(0, 0, BANNER_MIN_WIDTH, 20);
         let mut buf = Buffer::empty(area);
         (&widget).render_ref(area, &mut buf);
 
-        let welcome_row = row_containing(&buf, "Welcome");
-        assert_eq!(welcome_row, Some(ANIMATION_HEIGHT + 1));
-        widget.handle_draw_event(&TuiEvent::FocusLost, /*focused*/ false);
-        (&widget).render_ref(area, &mut buf);
-        assert_eq!(row_containing(&buf, "Welcome"), welcome_row);
+        assert_eq!(row_containing(&buf, "Welcome"), Some(BANNER_HEIGHT + 1));
+        assert!(
+            banner_pixels()
+                .iter()
+                .all(|&(x, _)| x + BANNER_LEFT + 1 < BANNER_MIN_WIDTH)
+        );
     }
 
     #[test]
-    fn welcome_skips_animation_below_height_breakpoint() {
+    fn welcome_uses_text_title_when_narrow() {
         let widget = WelcomeWidget::new(
             /*is_logged_in*/ false,
             FrameRequester::test_dummy(),
             /*animations_enabled*/ true,
         );
-        let area = Rect::new(0, 0, MIN_ANIMATION_WIDTH, MIN_ANIMATION_HEIGHT - 1);
+        let area = Rect::new(0, 0, BANNER_MIN_WIDTH - 1, 20);
         let mut buf = Buffer::empty(area);
         (&widget).render_ref(area, &mut buf);
 
-        let welcome_row = row_containing(&buf, "Welcome");
-        assert_eq!(welcome_row, Some(0));
+        assert_eq!(row_containing(&buf, "ORCHESTRA CLI"), Some(0));
+        assert_eq!(row_containing(&buf, "Welcome"), Some(2));
     }
 
     #[test]

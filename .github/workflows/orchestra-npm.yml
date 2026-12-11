@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish the tarball to npm (skipped if the version is already published)"
+        description: "Publish the tarballs to npm (versions already on npm are skipped)"
         type: boolean
         default: true
   push:
@@ -12,18 +12,38 @@ on:
     paths:
       - ".github/workflows/orchestra-npm.yml"
       - "orchestra-npm/**"
-      - "scripts/pack_orchestra_npm.sh"
+      - "scripts/pack_orchestra_npm.mjs"
+  # Pull requests build and test every platform but never publish.
+  pull_request:
+    paths:
+      - ".github/workflows/orchestra-npm.yml"
+      - "orchestra-npm/**"
+      - "scripts/pack_orchestra_npm.mjs"
 
 permissions:
   contents: read
 
 jobs:
   pack:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    name: pack (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-24.04, jobs: 3 }
+          - {
+              target: aarch64-unknown-linux-musl,
+              runner: ubuntu-24.04-arm,
+              jobs: 3,
+            }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel, jobs: 3 }
+          - { target: aarch64-apple-darwin, runner: macos-15, jobs: 2 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest, jobs: 3 }
     env:
-      TARGET: x86_64-unknown-linux-musl
-      CARGO_BUILD_JOBS: 3
+      TARGET: ${{ matrix.target }}
+      CARGO_BUILD_JOBS: ${{ matrix.jobs }}
 
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -33,9 +53,13 @@ jobs:
         with:
           node-version: 24.22.3
           package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
       # The release build (thin LTO of ~400 MB of binaries) can exhaust the
       # standard runner's memory and disk, which kills the runner mid-build.
       - name: Free disk space and add swap
+        if: ${{ runner.os == 'Linux' }}
         run: |
           set -euo pipefail
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -48,47 +72,71 @@ jobs:
           free -h
           df -h / /mnt
       - name: Install native build dependencies
+        if: ${{ runner.os == 'Linux' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends binutils make pkg-config libcap-dev
+      - name: Select binaries
+        id: binaries
+        shell: bash
+        run: |
+          binaries="codex codex-code-mode-host codex-exec-server"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            binaries+=" codex-command-runner codex-windows-sandbox-setup"
+          fi
+          echo "list=$binaries" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/build-cargo-package-binaries
         with:
           target: ${{ env.TARGET }}
-          binaries: codex codex-code-mode-host codex-exec-server
-      - name: Assemble and test npm tarball
+          binaries: ${{ steps.binaries.outputs.list }}
+      - name: Assemble and test npm tarballs
         shell: bash
         run: |
           set -euo pipefail
           version="$(node -p 'require("./orchestra-npm/package.json").version')"
           native="${RUNNER_TEMP}/orchestra-native"
           binaries="${CARGO_TARGET_DIR}/${TARGET}/release"
+          exe=""
+          args=()
+          case "$RUNNER_OS" in
+            Linux) args+=(--bwrap-bin "$binaries/bwrap") ;;
+            Windows)
+              exe=".exe"
+              args+=(
+                --codex-command-runner-bin "$binaries/codex-command-runner.exe"
+                --codex-windows-sandbox-setup-bin "$binaries/codex-windows-sandbox-setup.exe"
+              )
+              ;;
+          esac
           python3 scripts/build_codex_package.py \
             --target "$TARGET" \
             --package-version "$version" \
             --package-dir "$native" \
-            --entrypoint-bin "$binaries/codex" \
-            --code-mode-host-bin "$binaries/codex-code-mode-host" \
-            --exec-server-bin "$binaries/codex-exec-server" \
-            --bwrap-bin "$binaries/bwrap" \
+            --entrypoint-bin "$binaries/codex$exe" \
+            --code-mode-host-bin "$binaries/codex-code-mode-host$exe" \
+            --exec-server-bin "$binaries/codex-exec-server$exe" \
+            "${args[@]}" \
             --strip all
-          scripts/pack_orchestra_npm.sh "$native" dist/orchestra-npm
-          smoke_prefix="${RUNNER_TEMP}/orchestra-smoke"
-          npm install --global --prefix "$smoke_prefix" "dist/orchestra-npm/he-ro-orchestra-cli-${version}.tgz"
-          cli="$smoke_prefix/bin/orchestra"
-          test "$("$cli" --version)" = "orchestra $version"
-          "$cli" --help
-          "$cli" exec --help
+          platform_tgz="$(node scripts/pack_orchestra_npm.mjs platform "$TARGET" "$native" dist/platform)"
+          main_tgz="$(node scripts/pack_orchestra_npm.mjs main dist/main)"
+          node scripts/pack_orchestra_npm.mjs smoke "$main_tgz" "$platform_tgz" "$TARGET"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: orchestra-npm-linux-x64
-          path: dist/orchestra-npm/*.tgz
+          name: orchestra-npm-${{ matrix.target }}
+          path: dist/platform/*.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: ${{ matrix.target == 'x86_64-unknown-linux-musl' }}
+        with:
+          name: orchestra-npm-main
+          path: dist/main/*.tgz
           if-no-files-found: error
 
   publish:
     needs: pack
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -102,22 +150,43 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: orchestra-npm-linux-x64
+          pattern: orchestra-npm-*
           path: dist
+          merge-multiple: true
       - name: Publish to npm
         shell: bash
         run: |
           set -euo pipefail
-          tarball="$(ls ./dist/*.tgz)"
-          name="$(tar -xOzf "$tarball" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')"
-          version="$(tar -xOzf "$tarball" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
-          if npm view "${name}@${version}" version >/dev/null 2>&1; then
-            echo "::notice::${name}@${version} is already on npm; bump orchestra-npm/package.json to publish a new version."
-            exit 0
-          fi
           # Publishes with npm trusted publishing (GitHub OIDC), which needs
           # npm 11.5.1 or later and a trusted publisher for this workflow in
           # the package's npm settings. No npm token is used.
           npm --version
-          npm publish "$tarball" --provenance --access public --tag latest
-          echo "::notice::Published ${name}@${version} with the latest tag."
+          manifest() {
+            tar -xOzf "$1" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).$2"
+          }
+          publish() {
+            local tarball="$1" tag="$2" name version
+            name="$(manifest "$tarball" name)"
+            version="$(manifest "$tarball" version)"
+            if npm view "${name}@${version}" version >/dev/null 2>&1; then
+              echo "::notice::${name}@${version} is already on npm; skipping."
+              return
+            fi
+            npm publish "$tarball" --provenance --access public --tag "$tag"
+            echo "::notice::Published ${name}@${version} with the ${tag} tag."
+          }
+          ls -l dist
+          main=""
+          for tarball in ./dist/*.tgz; do
+            version="$(manifest "$tarball" version)"
+            case "$version" in
+              *-linux-* | *-darwin-* | *-win32-*)
+                # Platform packages go first, so the main package never points
+                # at a missing optional dependency.
+                publish "$tarball" "${version#*-}"
+                ;;
+              *) main="$tarball" ;;
+            esac
+          done
+          test -n "$main"
+          publish "$main" latest

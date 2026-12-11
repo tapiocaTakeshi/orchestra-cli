@@ -4,7 +4,7 @@ Orchestra CLI is He-ro's terminal coding agent, derived from [OpenAI Codex CLI](
 
 ## Install with npm
 
-The npm package supports Linux x86-64, including x86-64 WSL2, with Node.js 24.22.1 or later.
+The npm package supports macOS (Apple silicon and Intel), Windows x86-64, and Linux x86-64 and arm64 (including WSL2), with Node.js 18 or later. npm downloads only the binaries for your machine.
 
 ```sh
 npm install -g he-ro-orchestra-cli
@@ -13,7 +13,7 @@ orchestra --version
 
 ### Publishing a new version
 
-The [`Orchestra npm release`](.github/workflows/orchestra-npm.yml) workflow builds the Linux x86-64 tarball, tests it, and publishes it to npm with the `latest` tag. To release a new version, raise `version` in [`orchestra-npm/package.json`](orchestra-npm/package.json) and merge to `main`, or run the workflow by hand from the Actions tab. A version that is already on npm is skipped.
+The [`Orchestra npm release`](.github/workflows/orchestra-npm.yml) workflow builds the native binaries on macOS, Windows and Linux, tests each one, and publishes them to npm. Each platform's binaries are published as `he-ro-orchestra-cli@<version>-<platform>` (for example `0.3.0-darwin-arm64`), and the package users install is then published with the `latest` tag. To release a new version, raise `version` in [`orchestra-npm/package.json`](orchestra-npm/package.json) and merge to `main`, or run the workflow by hand from the Actions tab. A version that is already on npm is skipped.
 
 The workflow publishes with npm trusted publishing, so it needs no npm token. In the package's npm settings, the trusted publisher must be GitHub Actions with the repository `tapiocaTakeshi/orchestra-cli` and the workflow `orchestra-npm.yml`, and no environment.
 
