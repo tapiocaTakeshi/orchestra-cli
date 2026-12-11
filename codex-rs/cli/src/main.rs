@@ -8,8 +8,10 @@ use codex_app_server_daemon::LifecycleCommand as AppServerLifecycleCommand;
 use codex_app_server_daemon::RemoteControlMode as AppServerRemoteControlMode;
 use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
+use codex_cli::DivisionCli;
 use codex_cli::cloud_config;
 use codex_cli::read_api_key_from_stdin;
+use codex_cli::run_division_command;
 use codex_cli::run_login_print_token;
 use codex_cli::run_login_status;
 use codex_cli::run_login_with_api_key;
@@ -162,6 +164,9 @@ enum Subcommand {
 
     /// Remove stored authentication credentials.
     Logout(LogoutCommand),
+
+    /// Run requests as a Division Project and manage your Division projects.
+    Division(DivisionCli),
 
     /// Manage external MCP servers for Codex.
     Mcp(McpCli),
@@ -1771,6 +1776,14 @@ async fn dispatch_cli(
                 }
             }
         }
+        Some(Subcommand::Division(division_cli)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "division",
+            )?;
+            run_division_command(division_cli).await;
+        }
         Some(Subcommand::Logout(mut logout_cli)) => {
             reject_remote_mode_for_subcommand(
                 root_remote.as_deref(),
@@ -2429,6 +2442,7 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::Login(_)) => Some("login"),
         Some(Subcommand::GitCredential(_)) => Some("git-credential"),
         Some(Subcommand::Logout(_)) => Some("logout"),
+        Some(Subcommand::Division(_)) => Some("division"),
         Some(Subcommand::Completion(_)) => Some("completion"),
         Some(Subcommand::Update) => Some("update"),
         Some(Subcommand::Sandbox(_)) => Some("sandbox"),

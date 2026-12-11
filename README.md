@@ -46,7 +46,20 @@ Use `orchestra --help` to see the available commands. The CLI inherits the Codex
 
 ## Division
 
-The [Division crate](https://github.com/tapiocaTakeshi/orchestra-cli/tree/main/codex-rs/division) defines seven roles and validates the `.division/workflow.json` format. Running Division workflows from the CLI is still in development.
+`orchestra division` runs a request as a Division Project, as Orchestra does when you pick Division Project as the model. The project's leader splits the request into tasks, each task runs on the Division API with the model the project assigns to its role, and a reviewer checks the result. You need to be signed in with `orchestra login`.
+
+```sh
+orchestra division projects               # list your Division projects
+orchestra division use "main project"     # choose the project to run as (name or ID)
+orchestra division run "Add a login page" # run in the current folder
+```
+
+- The CLI sends the text of the folder's files to the Division API, so the roles can see the code. It skips `node_modules`, `.git`, build folders and `.env` files, and stops at 400 files or 180,000 characters.
+- Code that coder roles write as ` ```lang:path ` blocks or SEARCH/REPLACE edits is applied to the folder. Use `--no-apply` to only show it.
+- Commands the roles write are run in the folder only after you confirm each one. Use `--run-commands` to run them without asking, or `--no-commands` to never run them. Without a terminal, commands are not run unless you pass `--run-commands`.
+- `-p` picks a project for one run, and `-C` runs in another folder. The request can also come from stdin.
+
+Unlike Orchestra, the CLI runs every step in order: it does not stop for approval, repeat loops or run steps in parallel.
 
 ## Build from source
 

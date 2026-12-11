@@ -1,5 +1,6 @@
 pub mod cloud_config;
 pub(crate) mod debug_sandbox;
+mod division_cmd;
 mod exit_status;
 mod git_credential;
 pub(crate) mod login;
@@ -16,6 +17,8 @@ use std::path::PathBuf;
 pub use debug_sandbox::run_command_under_linux_sandbox;
 pub use debug_sandbox::run_command_under_seatbelt;
 pub use debug_sandbox::run_command_under_windows_sandbox;
+pub use division_cmd::DivisionCli;
+pub use division_cmd::run_division_command;
 pub use git_credential::GitCredentialArgs;
 pub use git_credential::run_git_credential;
 pub use login::read_api_key_from_stdin;
