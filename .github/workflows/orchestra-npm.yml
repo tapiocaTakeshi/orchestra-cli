@@ -13,6 +13,12 @@ on:
       - ".github/workflows/orchestra-npm.yml"
       - "orchestra-npm/**"
       - "scripts/pack_orchestra_npm.mjs"
+  # Pull requests build and test every platform but never publish.
+  pull_request:
+    paths:
+      - ".github/workflows/orchestra-npm.yml"
+      - "orchestra-npm/**"
+      - "scripts/pack_orchestra_npm.mjs"
 
 permissions:
   contents: read
