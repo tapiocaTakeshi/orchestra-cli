@@ -177,6 +177,19 @@ function smoke(mainTarball, platformTarball, target) {
     if (version !== `orchestra ${manifest.version}`) {
       fail(`Unexpected version output: ${version}`);
     }
+    // The CLI refuses to start its background server when its package version
+    // and the executable's own version disagree.
+    const exe = path.join(
+      modules,
+      `${manifest.name}-${platform}`,
+      "native",
+      "bin",
+      platform.startsWith("win32") ? "codex.exe" : "codex",
+    );
+    const binaryVersion = execFileSync(exe, ["--version"], { encoding: "utf8" }).trim();
+    if (binaryVersion.split(/\s+/).pop() !== manifest.version) {
+      fail(`The executable reports ${binaryVersion}, expected version ${manifest.version}`);
+    }
     for (const args of [["--help"], ["exec", "--help"], ["division", "--help"]]) {
       const output = run([launcher, ...args], root);
       if (!output.trim()) {

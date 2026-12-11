@@ -85,6 +85,28 @@ jobs:
             binaries+=" codex-command-runner codex-windows-sandbox-setup"
           fi
           echo "list=$binaries" >> "$GITHUB_OUTPUT"
+      # The CLI checks that its package version matches `codex --version`
+      # (for example when it starts its background server), so build the
+      # binaries with the npm package's version instead of the workspace's 0.0.0.
+      - name: Stamp the npm version into the Rust workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./orchestra-npm/package.json").version')"
+          python3 - "$version" <<'PY'
+          import re, sys
+          path = "codex-rs/Cargo.toml"
+          text = open(path, encoding="utf-8").read()
+          text, count = re.subn(
+              r'(\[workspace\.package\]\s*\nversion = )"[^"]*"',
+              lambda m: f'{m.group(1)}"{sys.argv[1]}"',
+              text,
+              count=1,
+          )
+          assert count == 1, "workspace.package version not found"
+          open(path, "w", encoding="utf-8").write(text)
+          PY
+          grep -A1 '^\[workspace.package\]' codex-rs/Cargo.toml
       - uses: ./.github/actions/build-cargo-package-binaries
         with:
           target: ${{ env.TARGET }}
