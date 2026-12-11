@@ -27,15 +27,30 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
 const manifestPath = path.join(repoRoot, "orchestra-npm", "package.json");
 
 // Keep in sync with PLATFORMS in orchestra-npm/bin/orchestra.js.
 export const PLATFORMS = {
-  "x86_64-unknown-linux-musl": { platform: "linux-x64", os: "linux", cpu: "x64" },
-  "aarch64-unknown-linux-musl": { platform: "linux-arm64", os: "linux", cpu: "arm64" },
+  "x86_64-unknown-linux-musl": {
+    platform: "linux-x64",
+    os: "linux",
+    cpu: "x64",
+  },
+  "aarch64-unknown-linux-musl": {
+    platform: "linux-arm64",
+    os: "linux",
+    cpu: "arm64",
+  },
   "x86_64-apple-darwin": { platform: "darwin-x64", os: "darwin", cpu: "x64" },
-  "aarch64-apple-darwin": { platform: "darwin-arm64", os: "darwin", cpu: "arm64" },
+  "aarch64-apple-darwin": {
+    platform: "darwin-arm64",
+    os: "darwin",
+    cpu: "arm64",
+  },
   "x86_64-pc-windows-msvc": { platform: "win32-x64", os: "win32", cpu: "x64" },
 };
 
@@ -53,7 +68,9 @@ function readManifest() {
 function platformOf(target) {
   const entry = PLATFORMS[target];
   if (!entry) {
-    fail(`Unknown target ${target}. Known: ${Object.keys(PLATFORMS).join(", ")}`);
+    fail(
+      `Unknown target ${target}. Known: ${Object.keys(PLATFORMS).join(", ")}`,
+    );
   }
   return entry;
 }
@@ -85,12 +102,18 @@ function packPlatform(target, nativeDir, outDir) {
       fail(`Missing native executable: ${executable}`);
     }
   }
-  const native = JSON.parse(readFileSync(path.join(nativeDir, "codex-package.json"), "utf8"));
+  const native = JSON.parse(
+    readFileSync(path.join(nativeDir, "codex-package.json"), "utf8"),
+  );
   if (native.version !== manifest.version) {
-    fail(`Native package version ${native.version} does not match ${manifest.version}`);
+    fail(
+      `Native package version ${native.version} does not match ${manifest.version}`,
+    );
   }
   if (native.target !== target || native.variant !== "codex") {
-    fail(`Expected the ${target} CLI package, got ${native.target} ${native.variant}`);
+    fail(
+      `Expected the ${target} CLI package, got ${native.target} ${native.variant}`,
+    );
   }
 
   const staging = mkdtempSync(path.join(tmpdir(), "orchestra-npm-"));
@@ -133,9 +156,13 @@ export function mainManifest(manifest) {
 function packMain(outDir) {
   const staging = mkdtempSync(path.join(tmpdir(), "orchestra-npm-"));
   try {
-    cpSync(path.join(repoRoot, "orchestra-npm", "bin"), path.join(staging, "bin"), {
-      recursive: true,
-    });
+    cpSync(
+      path.join(repoRoot, "orchestra-npm", "bin"),
+      path.join(staging, "bin"),
+      {
+        recursive: true,
+      },
+    );
     for (const file of ["README.md", "LICENSE", "NOTICE"]) {
       cpSync(path.join(repoRoot, file), path.join(staging, file));
     }
@@ -153,10 +180,14 @@ function extract(tarball, dest) {
   mkdirSync(dest, { recursive: true });
   // npm tarballs hold everything under package/. A relative path keeps GNU tar
   // on Windows from reading "C:" as a remote host.
-  execFileSync("tar", ["-xzf", path.relative(dest, tarball), "--strip-components=1"], {
-    cwd: dest,
-    stdio: "inherit",
-  });
+  execFileSync(
+    "tar",
+    ["-xzf", path.relative(dest, tarball), "--strip-components=1"],
+    {
+      cwd: dest,
+      stdio: "inherit",
+    },
+  );
 }
 
 function run(args, cwd) {
@@ -170,7 +201,10 @@ function smoke(mainTarball, platformTarball, target) {
   try {
     const modules = path.join(root, "node_modules");
     extract(path.resolve(mainTarball), path.join(modules, manifest.name));
-    extract(path.resolve(platformTarball), path.join(modules, `${manifest.name}-${platform}`));
+    extract(
+      path.resolve(platformTarball),
+      path.join(modules, `${manifest.name}-${platform}`),
+    );
     const launcher = path.join(modules, manifest.name, "bin", "orchestra.js");
 
     const version = run([launcher, "--version"], root).trim();
@@ -186,11 +220,19 @@ function smoke(mainTarball, platformTarball, target) {
       "bin",
       platform.startsWith("win32") ? "codex.exe" : "codex",
     );
-    const binaryVersion = execFileSync(exe, ["--version"], { encoding: "utf8" }).trim();
+    const binaryVersion = execFileSync(exe, ["--version"], {
+      encoding: "utf8",
+    }).trim();
     if (binaryVersion.split(/\s+/).pop() !== manifest.version) {
-      fail(`The executable reports ${binaryVersion}, expected version ${manifest.version}`);
+      fail(
+        `The executable reports ${binaryVersion}, expected version ${manifest.version}`,
+      );
     }
-    for (const args of [["--help"], ["exec", "--help"], ["division", "--help"]]) {
+    for (const args of [
+      ["--help"],
+      ["exec", "--help"],
+      ["division", "--help"],
+    ]) {
       const output = run([launcher, ...args], root);
       if (!output.trim()) {
         fail(`No output from orchestra ${args.join(" ")}`);
@@ -203,12 +245,15 @@ function smoke(mainTarball, platformTarball, target) {
   }
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const [command, ...rest] = process.argv.slice(2);
   switch (command) {
     case "platform":
-      if (rest.length !== 3) fail("Usage: platform <target> <native-dir> <out-dir>");
+      if (rest.length !== 3)
+        fail("Usage: platform <target> <native-dir> <out-dir>");
       packPlatform(rest[0], path.resolve(rest[1]), rest[2]);
       break;
     case "main":
@@ -216,7 +261,8 @@ if (isMain) {
       packMain(rest[0]);
       break;
     case "smoke":
-      if (rest.length !== 3) fail("Usage: smoke <main-tgz> <platform-tgz> <target>");
+      if (rest.length !== 3)
+        fail("Usage: smoke <main-tgz> <platform-tgz> <target>");
       smoke(rest[0], rest[1], rest[2]);
       break;
     default:
