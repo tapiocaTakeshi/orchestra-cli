@@ -2,11 +2,16 @@
 //!
 //! Stage 1 of `.division/specification.md`: the fixed role identifiers and the
 //! `.division/workflow.json` model with its validation, plus Division account sign-in
-//! ([`auth`]).
+//! ([`auth`]), the projects of the account ([`projects`]) and running a request as a
+//! Division Project ([`orchestrate`]).
 
+pub mod apply;
 pub mod auth;
+pub mod orchestrate;
+pub mod projects;
 mod roles;
 mod workflow;
+pub mod workspace;
 
 pub use roles::DivisionRole;
 pub use workflow::DEFAULT_WHILE_ITERATIONS;
