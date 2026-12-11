@@ -15,7 +15,7 @@ orchestra --version
 
 The [`Orchestra npm release`](.github/workflows/orchestra-npm.yml) workflow builds the Linux x86-64 tarball, tests it, and publishes it to npm with the `latest` tag. To release a new version, raise `version` in [`orchestra-npm/package.json`](orchestra-npm/package.json) and merge to `main`, or run the workflow by hand from the Actions tab. A version that is already on npm is skipped.
 
-The workflow publishes with an npm token stored as the `NPM_TOKEN` repository secret. The token needs publish access to `he-ro-orchestra-cli` and must be allowed to bypass two-factor authentication.
+The workflow publishes with npm trusted publishing, so it needs no npm token. In the package's npm settings, the trusted publisher must be GitHub Actions with the repository `tapiocaTakeshi/orchestra-cli` and the workflow `orchestra-npm.yml`, and no environment.
 
 ## Quick start
 
