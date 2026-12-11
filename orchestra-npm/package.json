@@ -1,6 +1,6 @@
 {
   "name": "he-ro-orchestra-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "He-ro's terminal coding agent, based on OpenAI Codex CLI.",
   "license": "Apache-2.0",
@@ -9,17 +9,12 @@
     "orchestra": "bin/orchestra.js"
   },
   "engines": {
-    "node": ">=24.22.1"
+    "node": ">=18"
   },
-  "os": [
-    "linux"
-  ],
-  "cpu": [
-    "x64"
-  ],
   "files": [
     "bin",
-    "native",
+    "README.md",
+    "LICENSE",
     "NOTICE"
   ],
   "repository": {
