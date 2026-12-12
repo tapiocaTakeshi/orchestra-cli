@@ -20,6 +20,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -178,16 +179,18 @@ function packMain(outDir) {
 
 function extract(tarball, dest) {
   mkdirSync(dest, { recursive: true });
-  // npm tarballs hold everything under package/. A relative path keeps GNU tar
-  // on Windows from reading "C:" as a remote host.
-  execFileSync(
-    "tar",
-    ["-xzf", path.relative(dest, tarball), "--strip-components=1"],
-    {
-      cwd: dest,
-      stdio: "inherit",
-    },
-  );
+  // npm tarballs hold everything under package/. On Windows a relative path
+  // keeps GNU tar from reading "C:" as a remote host; elsewhere use the
+  // absolute path, since a relative one breaks when the temp dir is a symlink
+  // (as on the macOS runners).
+  const source =
+    process.platform === "win32"
+      ? path.relative(realpathSync(dest), realpathSync(tarball))
+      : tarball;
+  execFileSync("tar", ["-xzf", source, "--strip-components=1"], {
+    cwd: dest,
+    stdio: "inherit",
+  });
 }
 
 function run(args, cwd) {
