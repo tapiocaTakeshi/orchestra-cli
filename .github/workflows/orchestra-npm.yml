@@ -76,6 +76,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends binutils make pkg-config libcap-dev
+      # The hosted Windows image has no unzip, which the Rust setup's tool
+      # installer (taiki-e/install-action) needs to unpack its downloads.
+      - name: Install unzip
+        if: ${{ runner.os == 'Windows' }}
+        run: choco install unzip --no-progress -y
       - name: Select binaries
         id: binaries
         shell: bash
@@ -85,6 +90,28 @@ jobs:
             binaries+=" codex-command-runner codex-windows-sandbox-setup"
           fi
           echo "list=$binaries" >> "$GITHUB_OUTPUT"
+      # The CLI checks that its package version matches `codex --version`
+      # (for example when it starts its background server), so build the
+      # binaries with the npm package's version instead of the workspace's 0.0.0.
+      - name: Stamp the npm version into the Rust workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./orchestra-npm/package.json").version')"
+          python3 - "$version" <<'PY'
+          import re, sys
+          path = "codex-rs/Cargo.toml"
+          text = open(path, encoding="utf-8").read()
+          text, count = re.subn(
+              r'(\[workspace\.package\]\s*\nversion = )"[^"]*"',
+              lambda m: f'{m.group(1)}"{sys.argv[1]}"',
+              text,
+              count=1,
+          )
+          assert count == 1, "workspace.package version not found"
+          open(path, "w", encoding="utf-8").write(text)
+          PY
+          grep -A1 '^\[workspace.package\]' codex-rs/Cargo.toml
       - uses: ./.github/actions/build-cargo-package-binaries
         with:
           target: ${{ env.TARGET }}
@@ -97,6 +124,8 @@ jobs:
           native="${RUNNER_TEMP}/orchestra-native"
           binaries="${CARGO_TARGET_DIR}/${TARGET}/release"
           exe=""
+          # macOS ships bash 3.2, where "${args[@]}" of an empty array
+          # trips `set -u`; ${args[@]+...} expands to nothing instead.
           args=()
           case "$RUNNER_OS" in
             Linux) args+=(--bwrap-bin "$binaries/bwrap") ;;
@@ -115,7 +144,7 @@ jobs:
             --entrypoint-bin "$binaries/codex$exe" \
             --code-mode-host-bin "$binaries/codex-code-mode-host$exe" \
             --exec-server-bin "$binaries/codex-exec-server$exe" \
-            "${args[@]}" \
+            ${args[@]+"${args[@]}"} \
             --strip all
           platform_tgz="$(node scripts/pack_orchestra_npm.mjs platform "$TARGET" "$native" dist/platform)"
           main_tgz="$(node scripts/pack_orchestra_npm.mjs main dist/main)"

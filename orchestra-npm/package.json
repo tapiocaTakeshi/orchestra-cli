@@ -1,6 +1,6 @@
 {
   "name": "he-ro-orchestra-cli",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "He-ro's terminal coding agent, based on OpenAI Codex CLI.",
   "license": "Apache-2.0",
