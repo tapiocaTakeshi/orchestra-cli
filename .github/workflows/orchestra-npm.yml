@@ -119,6 +119,8 @@ jobs:
           native="${RUNNER_TEMP}/orchestra-native"
           binaries="${CARGO_TARGET_DIR}/${TARGET}/release"
           exe=""
+          # macOS ships bash 3.2, where "${args[@]}" of an empty array
+          # trips `set -u`; ${args[@]+...} expands to nothing instead.
           args=()
           case "$RUNNER_OS" in
             Linux) args+=(--bwrap-bin "$binaries/bwrap") ;;
@@ -137,7 +139,7 @@ jobs:
             --entrypoint-bin "$binaries/codex$exe" \
             --code-mode-host-bin "$binaries/codex-code-mode-host$exe" \
             --exec-server-bin "$binaries/codex-exec-server$exe" \
-            "${args[@]}" \
+            ${args[@]+"${args[@]}"} \
             --strip all
           platform_tgz="$(node scripts/pack_orchestra_npm.mjs platform "$TARGET" "$native" dist/platform)"
           main_tgz="$(node scripts/pack_orchestra_npm.mjs main dist/main)"
