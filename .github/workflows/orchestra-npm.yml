@@ -76,6 +76,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends binutils make pkg-config libcap-dev
+      # The hosted Windows image has no unzip, which the Rust setup's tool
+      # installer (taiki-e/install-action) needs to unpack its downloads.
+      - name: Install unzip
+        if: ${{ runner.os == 'Windows' }}
+        run: choco install unzip --no-progress -y
       - name: Select binaries
         id: binaries
         shell: bash
