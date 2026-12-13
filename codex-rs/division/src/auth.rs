@@ -598,7 +598,16 @@ fn finish_session_blocking(
     let (plan, mut api_key) = fetch_plan_and_api_key(client, endpoints, &user.id, &access_token);
     // As in the IDE, only Plus accounts get a Division API key.
     if plan == DivisionPlan::Plus && api_key.is_none() {
-        api_key = fetch_or_create_api_key(client, endpoints, &user.id, &access_token).ok();
+        match fetch_or_create_api_key(client, endpoints, &user.id, &access_token) {
+            Ok(key) => api_key = Some(key),
+            Err(err) => eprintln!(
+                "警告: Division API キーを取得できませんでした ({err})。セッショントークンで接続しますが、API に拒否される場合があります。"
+            ),
+        }
+    } else if plan == DivisionPlan::Free {
+        eprintln!(
+            "注意: Free プランのため Division API キーは発行されません。API がキーを必須とする場合、リクエストは 401 になります。"
+        );
     }
     Ok(DivisionAuth {
         user_id: user.id,
