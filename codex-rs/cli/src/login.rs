@@ -235,7 +235,12 @@ fn division_account_label(auth: &DivisionAuth) -> String {
     } else {
         auth.email.as_str()
     };
-    format!("{who} (Division {plan})")
+    let credential = if auth.api_key.as_deref().is_some_and(|key| !key.is_empty()) {
+        "API key"
+    } else {
+        "no API key; requests use the session access token"
+    };
+    format!("{who} (Division {plan}, {credential})")
 }
 
 pub async fn run_login_with_api_key(
