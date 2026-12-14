@@ -1160,16 +1160,20 @@ async fn dispatch_cli(
         handle_app_exit(exit_info, daemon_cli_executable.as_deref())
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
-    if subcommand.is_none() && needs_division_login(&interactive, root_remote.as_deref()) {
-        // Plain `orchestra` is the Orchestra TUI, which needs a Division account. Sign in
-        // first instead of falling back to the ChatGPT sign-in of the chat session.
-        eprintln!("Sign in with Division to open Orchestra (use `orchestra chat` for the chat session).");
+    if (subcommand.is_none() || matches!(subcommand, Some(Subcommand::Chat)))
+        && needs_division_login(&interactive, root_remote.as_deref())
+    {
+        // Orchestra and its chat session run on a Division account. Sign in first instead
+        // of showing the provider setup menu.
+        eprintln!("Sign in with Division to use Orchestra.");
         login_with_division(root_config_overrides.clone(), false).await;
-        run_orchestra_tui(OrchestraTuiArgs {
-            project: None,
-            cwd: interactive.cwd.clone(),
-        })
-        .await;
+        if subcommand.is_none() {
+            run_orchestra_tui(OrchestraTuiArgs {
+                project: None,
+                cwd: interactive.cwd.clone(),
+            })
+            .await;
+        }
     }
     if subcommand.is_none() && opens_orchestra_tui(&interactive, root_remote.as_deref()) {
         run_orchestra_tui(OrchestraTuiArgs {
