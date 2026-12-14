@@ -89,6 +89,7 @@ futures = { workspace = true }
 http = { workspace = true }
 libc = { workspace = true }
 os_info = { workspace = true }
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 owo-colors = { workspace = true }
 regex-lite = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

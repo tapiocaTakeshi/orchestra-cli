@@ -4,6 +4,7 @@ mod division_cmd;
 mod exit_status;
 mod git_credential;
 pub(crate) mod login;
+mod orchestra_tui;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod shared_sandbox_launcher;
 
@@ -27,6 +28,8 @@ pub use login::run_login_status;
 pub use login::run_login_with_api_key;
 pub use login::run_login_with_division;
 pub use login::run_logout;
+pub use orchestra_tui::OrchestraTuiArgs;
+pub use orchestra_tui::run_orchestra_tui;
 
 #[derive(Debug, Default, Args)]
 pub struct SandboxStateArgs {

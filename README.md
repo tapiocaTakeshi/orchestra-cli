@@ -61,6 +61,22 @@ orchestra division run "Add a login page" # run in the current folder
 
 Unlike Orchestra, the CLI runs every step in order: it does not stop for approval, repeat loops or run steps in parallel.
 
+### Orchestra TUI
+
+`orchestra orchestra` opens a full-screen TUI for the same runs. Type a request and press Enter: the plan and each step's status appear on the left, and the agents' output, file changes and commands on the right. You can send one request after another in the same session.
+
+| Key | Action |
+| --- | --- |
+| Enter | Run the request |
+| Ctrl+P | Choose the Division project |
+| Ctrl+A | Switch between applying file changes and only showing them |
+| PgUp / PgDn | Scroll the output |
+| Ctrl+L | Clear the output |
+| y / n | Run or skip a command the agents want to run |
+| Ctrl+C | Quit |
+
+`-p` and `-C` work as with `orchestra division run`.
+
 ## Build from source
 
 ```sh
