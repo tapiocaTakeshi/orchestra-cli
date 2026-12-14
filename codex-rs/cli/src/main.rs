@@ -16,6 +16,7 @@ use codex_cli::run_division_command;
 use codex_cli::run_login_print_token;
 use codex_cli::run_login_status;
 use codex_cli::run_login_with_api_key;
+use codex_cli::login_with_division;
 use codex_cli::run_login_with_division;
 use codex_cli::run_logout;
 use codex_cli::run_orchestra_tui;
@@ -1159,6 +1160,17 @@ async fn dispatch_cli(
         handle_app_exit(exit_info, daemon_cli_executable.as_deref())
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
+    if subcommand.is_none() && needs_division_login(&interactive, root_remote.as_deref()) {
+        // Plain `orchestra` is the Orchestra TUI, which needs a Division account. Sign in
+        // first instead of falling back to the ChatGPT sign-in of the chat session.
+        eprintln!("Sign in with Division to open Orchestra (use `orchestra chat` for the chat session).");
+        login_with_division(root_config_overrides.clone(), false).await;
+        run_orchestra_tui(OrchestraTuiArgs {
+            project: None,
+            cwd: interactive.cwd.clone(),
+        })
+        .await;
+    }
     if subcommand.is_none() && opens_orchestra_tui(&interactive, root_remote.as_deref()) {
         run_orchestra_tui(OrchestraTuiArgs {
             project: None,
@@ -2440,6 +2452,17 @@ fn reject_root_strict_config_for_subcommand(
 /// nothing asks for a chat session: no prompt, images, remote server or `--oss`.
 /// `orchestra chat` still opens the chat session.
 fn opens_orchestra_tui(interactive: &TuiCli, remote: Option<&str>) -> bool {
+    wants_plain_orchestra(interactive, remote)
+        && codex_core::config::find_codex_home()
+            .is_ok_and(|home| codex_division::auth::auth_file_path(home.as_path()).is_file())
+}
+
+/// Plain interactive `orchestra` with no Division credentials saved yet.
+fn needs_division_login(interactive: &TuiCli, remote: Option<&str>) -> bool {
+    wants_plain_orchestra(interactive, remote) && !opens_orchestra_tui(interactive, remote)
+}
+
+fn wants_plain_orchestra(interactive: &TuiCli, remote: Option<&str>) -> bool {
     if interactive.prompt.is_some()
         || !interactive.images.is_empty()
         || interactive.oss
@@ -2449,8 +2472,7 @@ fn opens_orchestra_tui(interactive: &TuiCli, remote: Option<&str>) -> bool {
     {
         return false;
     }
-    codex_core::config::find_codex_home()
-        .is_ok_and(|home| codex_division::auth::auth_file_path(home.as_path()).is_file())
+    true
 }
 
 fn unsupported_subcommand_name_for_strict_config(
