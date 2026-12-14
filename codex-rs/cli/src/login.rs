@@ -162,6 +162,13 @@ pub async fn run_login_with_division(
     cli_config_overrides: CliConfigOverrides,
     device_code: bool,
 ) -> ! {
+    login_with_division(cli_config_overrides, device_code).await;
+    std::process::exit(0);
+}
+
+/// Signs in with Division and saves the credentials, exiting the process on failure.
+/// Returns on success so callers can continue (e.g. into the Orchestra TUI).
+pub async fn login_with_division(cli_config_overrides: CliConfigOverrides, device_code: bool) {
     let config = load_config_or_exit(cli_config_overrides).await;
     let _login_log_guard = init_login_file_logging(&config);
     let codex_home = config.codex_home.to_path_buf();
@@ -188,7 +195,6 @@ pub async fn run_login_with_division(
         "{LOGIN_SUCCESS_MESSAGE} as {}",
         division_account_label(&auth)
     );
-    std::process::exit(0);
 }
 
 async fn run_division_browser_login(

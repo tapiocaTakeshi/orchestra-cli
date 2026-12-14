@@ -65,7 +65,7 @@ impl Client {
                 .auth()
                 .await
                 .is_some_and(|auth| auth.is_chatgpt_auth()),
-            "Sign in with ChatGPT to use voice chat."
+            "Sign in with Division to use voice chat."
         );
         Ok(provider)
     }

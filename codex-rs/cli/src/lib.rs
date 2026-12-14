@@ -26,6 +26,7 @@ pub use login::read_api_key_from_stdin;
 pub use login::run_login_print_token;
 pub use login::run_login_status;
 pub use login::run_login_with_api_key;
+pub use login::login_with_division;
 pub use login::run_login_with_division;
 pub use login::run_logout;
 pub use orchestra_tui::OrchestraTuiArgs;

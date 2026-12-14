@@ -689,7 +689,7 @@ impl AuthModeWidget {
 
         let lines = vec![
             HyperlinkLine::new(
-                "✓ Signed in with your ChatGPT account"
+                "✓ Signed in with your Division account"
                     .fg(Color::Green)
                     .into(),
             ),
@@ -704,7 +704,7 @@ impl AuthModeWidget {
                     .into(),
             ),
             "".into(),
-            "  Included with your ChatGPT plan".into(),
+            "  Included with your Division plan".into(),
             preferences_line,
             "".into(),
             HyperlinkLine::new(Line::from(vec![
@@ -722,7 +722,7 @@ impl AuthModeWidget {
 
     fn render_chatgpt_success(&self, area: Rect, buf: &mut Buffer) {
         let lines = vec![
-            "✓ Signed in with your ChatGPT account"
+            "✓ Signed in with your Division account"
                 .fg(Color::Green)
                 .into(),
         ];
@@ -1657,7 +1657,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         insta::assert_snapshot!(visible, @r###"
-        ✓ Signed in with your ChatGPT account
+        ✓ Signed in with your Division account
 
           You're in control
           Learn about permissions and approvals in the Codex docs
@@ -1665,7 +1665,7 @@ mod tests {
           Codex can make mistakes
           Review the code it writes and commands it runs
 
-          Included with your ChatGPT plan
+          Included with your Division plan
           Your plan's rate limits and training data preferences apply
 
           Press enter to continue

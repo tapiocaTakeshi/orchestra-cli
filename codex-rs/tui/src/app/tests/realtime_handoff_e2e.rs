@@ -140,7 +140,7 @@ async fn delegated_core_events_keep_private_output_hidden_and_deliver_final_spee
         Box::pin(app.handle_event(&mut tui, &mut app_server, event)).await?;
         assert_eq!(
             next_history_message(&mut app_events),
-            "■ Sign in with ChatGPT to use voice chat."
+            "■ Sign in with Division to use voice chat."
         );
     }
     assert!(!app.chat_widget.has_active_view());
