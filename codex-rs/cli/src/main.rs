@@ -171,7 +171,11 @@ enum Subcommand {
     Division(DivisionCli),
 
     /// Open the Orchestra TUI: run requests as a Division Project in this folder.
+    /// This is also what `orchestra` opens with no arguments when signed in to Division.
     Orchestra(OrchestraTuiArgs),
+
+    /// Start an interactive chat session with a single agent.
+    Chat,
 
     /// Manage external MCP servers for Codex.
     Mcp(McpCli),
@@ -1155,8 +1159,15 @@ async fn dispatch_cli(
         handle_app_exit(exit_info, daemon_cli_executable.as_deref())
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
+    if subcommand.is_none() && opens_orchestra_tui(&interactive, root_remote.as_deref()) {
+        run_orchestra_tui(OrchestraTuiArgs {
+            project: None,
+            cwd: interactive.cwd.clone(),
+        })
+        .await;
+    }
     match subcommand {
-        None | Some(Subcommand::Agents(_)) => {
+        None | Some(Subcommand::Agents(_)) | Some(Subcommand::Chat) => {
             prepend_config_flags(
                 &mut interactive.config_overrides,
                 root_config_overrides.clone(),
@@ -2425,6 +2436,23 @@ fn reject_root_strict_config_for_subcommand(
 /// `Some(...)` returns the user-facing command name fragment to embed in the
 /// rejection error, such as `mcp` or `app-server proxy`. `None` means the
 /// selected command is allowed to inherit root `--strict-config`.
+/// Plain `orchestra` opens the Orchestra TUI when a Division account is signed in and
+/// nothing asks for a chat session: no prompt, images, remote server or `--oss`.
+/// `orchestra chat` still opens the chat session.
+fn opens_orchestra_tui(interactive: &TuiCli, remote: Option<&str>) -> bool {
+    if interactive.prompt.is_some()
+        || !interactive.images.is_empty()
+        || interactive.oss
+        || remote.is_some()
+        || !std::io::stdin().is_terminal()
+        || !std::io::stdout().is_terminal()
+    {
+        return false;
+    }
+    codex_core::config::find_codex_home()
+        .is_ok_and(|home| codex_division::auth::auth_file_path(home.as_path()).is_file())
+}
+
 fn unsupported_subcommand_name_for_strict_config(
     subcommand: &Option<Subcommand>,
 ) -> Option<&'static str> {
@@ -2457,6 +2485,7 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::Logout(_)) => Some("logout"),
         Some(Subcommand::Division(_)) => Some("division"),
         Some(Subcommand::Orchestra(_)) => Some("orchestra"),
+        Some(Subcommand::Chat) => Some("chat"),
         Some(Subcommand::Completion(_)) => Some("completion"),
         Some(Subcommand::Update) => Some("update"),
         Some(Subcommand::Sandbox(_)) => Some("sandbox"),

@@ -19,7 +19,7 @@ The workflow publishes with npm trusted publishing, so it needs no npm token. In
 
 ## Quick start
 
-From your project directory, run `orchestra` to start an interactive session.
+From your project directory, run `orchestra`. When you are signed in to Division, it opens the Orchestra TUI, which runs your requests as a Division Project (see [Orchestra TUI](#orchestra-tui)). Run `orchestra chat` for an interactive session with a single agent; `orchestra "<prompt>"` also starts one.
 
 ## Sign in with Division
 
@@ -63,7 +63,7 @@ Unlike Orchestra, the CLI runs every step in order: it does not stop for approva
 
 ### Orchestra TUI
 
-`orchestra orchestra` opens a full-screen TUI for the same runs. Type a request and press Enter: the plan and each step's status appear on the left, and the agents' output, file changes and commands on the right. You can send one request after another in the same session.
+`orchestra` (or `orchestra orchestra`) opens a full-screen TUI for the same runs. Plain `orchestra` opens it only when you are signed in to Division; otherwise it starts the chat session. Type a request and press Enter: the plan and each step's status appear on the left, and the agents' output, file changes and commands on the right. You can send one request after another in the same session.
 
 | Key | Action |
 | --- | --- |
