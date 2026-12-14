@@ -39,7 +39,7 @@ const SIDE_SLASH_COMMAND_UNAVAILABLE_HINT: &str =
     "Press Ctrl+C to return to the main thread first.";
 const GOAL_USAGE_HINT: &str = "Example: /goal improve benchmark coverage";
 const RAW_USAGE: &str = "Usage: /raw [on|off]";
-const USAGE_CHATGPT_LOGIN_REQUIRED: &str = "Sign in with ChatGPT to use /usage.";
+const USAGE_CHATGPT_LOGIN_REQUIRED: &str = "Sign in with Division to use /usage.";
 
 impl ChatWidget {
     pub(crate) fn show_archive_confirmation(

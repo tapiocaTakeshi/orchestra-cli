@@ -1271,7 +1271,7 @@ impl App {
                         .any(|preset| preset.model == model)
                 {
                     self.thread_views.current_mut().chat_widget.add_to_history(history_cell::new_visible_warning_event(format!(
-                        "Your ChatGPT model list doesn't include `{model}`. Check the spelling or use /model to choose another model."
+                        "Your Division model list doesn't include `{model}`. Check the spelling or use /model to choose another model."
                     )));
                 }
                 if let Some(notice) = self.pending_server_version_notice.take() {
