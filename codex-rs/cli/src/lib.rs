@@ -3,8 +3,8 @@ pub(crate) mod debug_sandbox;
 mod division_cmd;
 mod exit_status;
 mod git_credential;
-mod orchestra_tui;
 pub(crate) mod login;
+mod orchestra_tui;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod shared_sandbox_launcher;
 
@@ -20,8 +20,6 @@ pub use debug_sandbox::run_command_under_seatbelt;
 pub use debug_sandbox::run_command_under_windows_sandbox;
 pub use division_cmd::DivisionCli;
 pub use division_cmd::run_division_command;
-pub use orchestra_tui::OrchestraTuiArgs;
-pub use orchestra_tui::run_orchestra_tui;
 pub use git_credential::GitCredentialArgs;
 pub use git_credential::run_git_credential;
 pub use login::read_api_key_from_stdin;
@@ -30,6 +28,8 @@ pub use login::run_login_status;
 pub use login::run_login_with_api_key;
 pub use login::run_login_with_division;
 pub use login::run_logout;
+pub use orchestra_tui::OrchestraTuiArgs;
+pub use orchestra_tui::run_orchestra_tui;
 
 #[derive(Debug, Default, Args)]
 pub struct SandboxStateArgs {
