@@ -11,7 +11,6 @@
 //! This follows Orchestra's `sendDivisionAPIChat`, without its approval pauses,
 //! loops and parallel lanes: every step runs in order.
 
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::BufRead;
@@ -26,9 +25,12 @@ use std::time::Instant;
 
 use serde::Deserialize;
 
+use crate::apply::ApplyOutcome;
 use crate::apply::ApplyResult;
 use crate::apply::apply_changes;
-use crate::apply::parse_output;
+use crate::apply::try_parse_output;
+use crate::workspace::WorkspaceContext;
+use crate::workspace::collect_with_priority;
 use crate::workspace::collect_workspace;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -160,7 +162,7 @@ pub struct CommandResult {
 
 impl CommandResult {
     pub fn succeeded(&self) -> bool {
-        self.exit_code == Some(0)
+        !self.timed_out && self.exit_code == Some(0)
     }
 }
 
@@ -216,6 +218,19 @@ pub struct RunSummary {
     pub applied: Vec<ApplyResult>,
     pub commands: Vec<CommandResult>,
     pub review: String,
+}
+
+impl RunSummary {
+    pub fn failed_commands(&self) -> usize {
+        self.commands
+            .iter()
+            .filter(|command| !command.succeeded())
+            .count()
+    }
+
+    pub fn succeeded(&self) -> bool {
+        self.failed_steps == 0 && self.failed_commands() == 0
+    }
 }
 
 /// A task of the leader's plan.
@@ -435,49 +450,34 @@ pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     format!("{kept}\n…(長いため省略)")
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub(crate) struct ChatEntry {
-    role: &'static str,
-    content: String,
-}
-
-/// Earlier outputs passed to a step, as assistant messages (Orchestra's
-/// `buildPriorContextHistory`).
-fn prior_context(workspace_markdown: &str, outputs: &[(DivisionTask, String)]) -> Vec<ChatEntry> {
+/// The execute route accepts localWorkspaceContext and input, but drops chatHistory.
+/// Budget prior results separately so a large workspace can't hide a prerequisite.
+fn with_prior_context(input: String, outputs: &[(DivisionTask, String)]) -> String {
     let mut entries = Vec::new();
     let mut total = 0;
-    if !workspace_markdown.is_empty() {
-        entries.push(ChatEntry {
-            role: "assistant",
-            content: workspace_markdown.to_string(),
-        });
-        total += workspace_markdown.len();
-    }
-    for (task, output) in outputs {
+    for (task, output) in outputs.iter().rev() {
         if output.trim().is_empty() || is_file_search_role(&task.role) {
             continue;
         }
-        let truncated = truncate_chars(output.trim(), MAX_CHARS_PER_CONTEXT);
-        if total + truncated.len() > MAX_TOTAL_CONTEXT_CHARS {
-            entries.push(ChatEntry {
-                role: "assistant",
-                content: format!(
-                    "[{}] 以降の先行出力は合計上限を超過したため省略されました。",
-                    task.role
-                ),
-            });
+        let entry = format!(
+            "## 先行タスクの出力: {} — {}\n\n{}",
+            task.role,
+            task.title,
+            truncate_chars(output.trim(), MAX_CHARS_PER_CONTEXT)
+        );
+        total += entry.chars().count() + 2;
+        if total > MAX_TOTAL_CONTEXT_CHARS {
+            entries.push("（古い先行出力は上限のため省略）".to_string());
             break;
         }
-        total += truncated.len();
-        entries.push(ChatEntry {
-            role: "assistant",
-            content: format!(
-                "## 先行タスクの出力: {} — {}\n\n{truncated}",
-                task.role, task.title
-            ),
-        });
+        entries.push(entry);
     }
-    entries
+    if entries.is_empty() {
+        return input;
+    }
+    entries.reverse();
+    entries.push(input);
+    entries.join("\n\n")
 }
 
 /// The input of a step (Orchestra's `startTaskExecute`).
@@ -498,7 +498,7 @@ pub(crate) fn task_input(request: &str, task: &DivisionTask, existing_files: &[S
     }
     lines.push(String::new());
     lines.push("## 指示".to_string());
-    lines.push("直前の assistant メッセージに先行タスクの出力が添付されています（ある場合）。それを参考に、あなたの担当タスクを遂行してください。出力は Markdown 形式で、後続エージェントが直接利用できるよう具体的・網羅的にまとめてください。".to_string());
+    lines.push("先行タスクの出力がある場合は上に記載しています。それを参考に、あなたの担当タスクを遂行してください。出力は Markdown 形式で、後続エージェントが直接利用できるよう具体的・網羅的にまとめてください。".to_string());
     if is_code_role(&task.role) {
         lines.push(String::new());
         lines.push("### 出力フォーマット (必須)".to_string());
@@ -548,28 +548,44 @@ fn render_command_results(results: &[CommandResult]) -> String {
 fn review_input(
     request: &str,
     output_count: usize,
-    written: &[(String, String)],
-    commands: &[CommandResult],
+    summary: &RunSummary,
+    failures: &[String],
+    apply_changes: bool,
+    skipped_commands: usize,
 ) -> String {
     let mut lines = vec![
         "## ユーザーの要求".to_string(),
         request.to_string(),
         String::new(),
     ];
-    if !written.is_empty() {
-        lines.push("## エージェントが作ったファイルの現在の中身".to_string());
-        let mut total = 0;
-        for (path, body) in written {
-            let shown = truncate_chars(body, MAX_CHARS_PER_CONTEXT);
-            if total + shown.len() > MAX_TOTAL_CONTEXT_CHARS / 2 {
-                lines.push(format!("- {path}: (合計上限のため省略)"));
-                continue;
+    if !apply_changes {
+        lines.push(
+            "プレビューです。変更もコマンドも実行していません。提案内容のみ評価してください。"
+                .to_string(),
+        );
+    }
+    if !failures.is_empty() {
+        lines.push("## 失敗したステップ（未完了として扱ってください）".to_string());
+        lines.extend(failures.iter().map(|failure| format!("- {failure}")));
+    }
+    if !summary.applied.is_empty() {
+        lines.push("## ファイルの反映結果（本文はワークスペースを参照）".to_string());
+        for change in &summary.applied {
+            match &change.outcome {
+                ApplyOutcome::Skipped(reason) => {
+                    lines.push(format!("- {}: 未反映 ({reason})", change.path))
+                }
+                _ => lines.push(format!("- {}: 反映済み", change.path)),
             }
-            total += shown.len();
-            lines.push(format!("\n### {path}\n````\n{shown}\n````"));
         }
         lines.push(String::new());
     }
+    if skipped_commands > 0 {
+        lines.push(format!(
+            "未実行のコマンドが {skipped_commands} 件あります。成功とみなさないでください。"
+        ));
+    }
+    let commands = &summary.commands;
     if !commands.is_empty() {
         lines.push("## コマンドの実行結果（作業フォルダで実際に実行したもの）".to_string());
         lines.push(render_command_results(commands));
@@ -581,7 +597,7 @@ fn review_input(
         lines.push("コマンドの実行結果 (成功・失敗と出力) も判定の根拠にしてください。失敗したコマンドがあれば、その原因と直し方を具体的に書いてください。".to_string());
     }
     lines.push(format!(
-        "直前の assistant メッセージとして、Leader が分解した各タスクの出力 ({output_count} 件) が添付されています。それら全体を最終レビューし、評価結果と改善提案を Markdown で返してください。"
+        "Leader が分解した各タスクの出力 ({output_count} 件、長い場合は一部省略) を参照してください。それら全体を最終レビューし、評価結果と改善提案を Markdown で返してください。"
     ));
     lines.push(String::new());
     lines.push("### 出力要件".to_string());
@@ -590,40 +606,63 @@ fn review_input(
     lines.join("\n")
 }
 
-/// Reads the body of `/api/tasks/execute`: Server-Sent Events, or JSON
-/// (`{ output }`, `{ task: { output } }` or `{ result }`).
+/// Division sends errors both as standalone events and as a status in a final response.
+fn check_execute_status(value: &serde_json::Value, event: &str) -> Result<(), DivisionRunError> {
+    let error = value
+        .get("error")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    if event == "error"
+        || error.is_some()
+        || matches!(
+            value["status"].as_str(),
+            Some("error" | "failed" | "cancelled" | "canceled")
+        )
+    {
+        let message = error
+            .or_else(|| value["errorMsg"].as_str())
+            .or_else(|| value["message"].as_str())
+            .unwrap_or("Division task failed");
+        return Err(DivisionRunError::Failed(message.to_string()));
+    }
+    Ok(())
+}
+
+fn checked_output(output: String) -> Result<String, DivisionRunError> {
+    if output.trim().is_empty() {
+        return Err(DivisionRunError::Failed(
+            "Division returned no output".to_string(),
+        ));
+    }
+    Ok(output)
+}
+
+/// Accept Division's JSON-tagged SSE events and older named SSE events. A dropped
+/// connection is not a successful response, even if the last code fence closed.
 pub(crate) fn read_execute_response(
     content_type: &str,
     body: impl Read,
     on_text: &mut dyn FnMut(&str),
 ) -> Result<String, DivisionRunError> {
+    let invalid = |err| DivisionRunError::Failed(format!("invalid Division response: {err}"));
     if !content_type
         .to_ascii_lowercase()
         .contains("text/event-stream")
     {
-        let mut text = String::new();
-        BufReader::new(body).read_to_string(&mut text)?;
         let value: serde_json::Value =
-            serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
-        if let Some(error) = value.get("error").and_then(serde_json::Value::as_str)
-            && !error.is_empty()
-        {
-            return Err(DivisionRunError::Failed(error.to_string()));
-        }
-        let output = value
-            .get("output")
-            .and_then(serde_json::Value::as_str)
+            serde_json::from_reader(BufReader::new(body)).map_err(invalid)?;
+        check_execute_status(&value, "")?;
+        let output = value["output"]
+            .as_str()
             .or_else(|| {
                 value
                     .pointer("/task/output")
                     .and_then(serde_json::Value::as_str)
             })
-            .or_else(|| value.get("result").and_then(serde_json::Value::as_str))
-            .unwrap_or_default()
-            .to_string();
-        if !output.is_empty() {
-            on_text(&output);
-        }
+            .or_else(|| value["result"].as_str())
+            .unwrap_or_default();
+        let output = checked_output(output.to_string())?;
+        on_text(&output);
         return Ok(output);
     }
 
@@ -631,7 +670,6 @@ pub(crate) fn read_execute_response(
     let mut event = String::new();
     for line in BufReader::new(body).lines() {
         let line = line?;
-        let line = line.trim_end_matches('\r');
         if let Some(name) = line.strip_prefix("event:") {
             event = name.trim().to_string();
             continue;
@@ -643,36 +681,38 @@ pub(crate) fn read_execute_response(
         let Some(data) = line.strip_prefix("data:") else {
             continue;
         };
-        let data = data.strip_prefix(' ').unwrap_or(data);
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
-            continue;
-        };
-        let text = value.get("text").and_then(serde_json::Value::as_str);
-        match event.as_str() {
+        if data.trim() == "[DONE]" {
+            return checked_output(output);
+        }
+        let value: serde_json::Value = serde_json::from_str(data).map_err(invalid)?;
+        let kind = value["type"].as_str().unwrap_or(&event);
+        check_execute_status(&value, kind)?;
+        match kind {
             "done" | "finish" => {
-                if let Some(full) = value.get("output").and_then(serde_json::Value::as_str)
-                    && !full.is_empty()
-                {
+                if let Some(full) = value["output"].as_str().filter(|s| !s.is_empty()) {
+                    if let Some(rest) = full.strip_prefix(&output)
+                        && !rest.is_empty()
+                    {
+                        on_text(rest);
+                    }
                     output = full.to_string();
                 }
+                return checked_output(output);
             }
-            "error" => {
-                let message = value
-                    .get("error")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("stream error");
-                return Err(DivisionRunError::Failed(message.to_string()));
-            }
-            _ => {
-                if let Some(text) = text {
+            "" | "message" | "chunk" | "delta" => {
+                if let Some(text) = value["text"].as_str() {
                     output.push_str(text);
                     on_text(text);
                 }
             }
+            // In particular, never show or apply code from thinking events.
+            _ => {}
         }
         event.clear();
     }
-    Ok(output)
+    Err(DivisionRunError::Failed(
+        "Division stream ended before completion".to_string(),
+    ))
 }
 
 struct Api<'a> {
@@ -712,7 +752,7 @@ impl Api<'_> {
         role: &str,
         input: &str,
         session_id: &str,
-        history: &[ChatEntry],
+        workspace_markdown: &str,
         step_system_prompt: &str,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<String, DivisionRunError> {
@@ -726,8 +766,8 @@ impl Api<'_> {
         if !session_id.is_empty() {
             body["sessionId"] = session_id.into();
         }
-        if !history.is_empty() {
-            body["chatHistory"] = serde_json::to_value(history).unwrap_or_default();
+        if !workspace_markdown.is_empty() {
+            body["localWorkspaceContext"] = workspace_markdown.into();
         }
         if !step_system_prompt.trim().is_empty() {
             body["stepSystemPrompt"] = step_system_prompt.trim().into();
@@ -830,6 +870,44 @@ pub fn run_command(command: &str, cwd: &Path) -> CommandResult {
     }
 }
 
+/// Apply only a fully parsed answer. The summary also retains any skipped edits
+/// so the reviewer can distinguish the proposal from the actual files.
+fn handle_coder_output(
+    output: &str,
+    options: &RunOptions,
+    summary: &mut RunSummary,
+    commands: &mut Vec<String>,
+    observer: &mut dyn RunObserver,
+) -> Result<(), DivisionRunError> {
+    let parsed = try_parse_output(output).map_err(DivisionRunError::Failed)?;
+    commands.extend(parsed.commands);
+    if !options.apply_changes || parsed.files.is_empty() {
+        return Ok(());
+    }
+    let results = apply_changes(&options.workspace, &parsed.files);
+    let skipped = results
+        .iter()
+        .filter(|r| matches!(r.outcome, ApplyOutcome::Skipped(_)))
+        .count();
+    observer.event(RunEvent::FilesApplied(results.clone()));
+    summary.applied.extend(results);
+    if skipped > 0 {
+        return Err(DivisionRunError::Failed(format!(
+            "{skipped} file changes could not be applied"
+        )));
+    }
+    Ok(())
+}
+
+fn refreshed_workspace(root: &Path, applied: &[ApplyResult]) -> WorkspaceContext {
+    let changed = applied
+        .iter()
+        .filter(|r| !matches!(r.outcome, ApplyOutcome::Skipped(_)))
+        .filter_map(|r| crate::apply::resolve_in_workspace(root, &r.path))
+        .collect();
+    collect_with_priority(root, &changed)
+}
+
 /// Runs the request as a Division Project. Blocking.
 pub fn run_blocking(
     options: &RunOptions,
@@ -839,12 +917,12 @@ pub fn run_blocking(
         client: api_client()?,
         options,
     };
-    let workspace = collect_workspace(&options.workspace);
+    let mut workspace = collect_workspace(&options.workspace);
     observer.event(RunEvent::WorkspaceRead {
         paths: workspace.paths.len(),
         files: workspace.files.len(),
     });
-    let workspace_markdown = workspace.to_markdown();
+    let mut workspace_markdown = workspace.to_markdown();
 
     let (session_id, tasks, from_workflow) = api.create_tasks()?;
     let mut tasks = plan_tasks(tasks, from_workflow);
@@ -882,7 +960,8 @@ pub fn run_blocking(
         ..Default::default()
     };
     let mut outputs: Vec<(DivisionTask, String)> = Vec::new();
-    let mut produced: BTreeMap<String, String> = BTreeMap::new();
+    let mut failed = HashSet::<String>::new();
+    let mut failures = Vec::new();
     let mut commands: Vec<String> = Vec::new();
 
     for (index, task) in tasks.iter().enumerate() {
@@ -893,85 +972,80 @@ pub fn run_blocking(
             role: task.role.clone(),
             title: task.title.clone(),
         });
-        if is_file_search_role(&task.role) {
+        let result = if let Some(dep) = task.depends_on.iter().find(|dep| failed.contains(*dep)) {
+            Err(DivisionRunError::Failed(format!(
+                "prerequisite {dep} failed"
+            )))
+        } else if is_file_search_role(&task.role) {
             let text = format!(
                 "作業フォルダの {} ファイルを読み込みました（本文つき {} ファイル）。\n",
                 workspace.paths.len(),
                 workspace.files.len()
             );
             observer.event(RunEvent::Text(text));
-            outputs.push((task.clone(), workspace_markdown.clone()));
-            observer.event(RunEvent::StepFinished {
-                number,
-                error: None,
-            });
-            continue;
-        }
-        if !task.output.trim().is_empty() {
+            Ok(None)
+        } else if !task.output.trim().is_empty() {
             // The server already ran this step (for example image generation).
             observer.event(RunEvent::Text(task.output.clone()));
-            outputs.push((task.clone(), task.output.clone()));
-            observer.event(RunEvent::StepFinished {
-                number,
-                error: None,
-            });
-            continue;
-        }
-
-        let input = task_input(&options.input, task, &workspace.paths);
-        let history = prior_context(&workspace_markdown, &outputs);
-        let result = api.execute(
-            &task.role,
-            &input,
-            &session_id,
-            &history,
-            &task.system_prompt,
-            &mut |text| observer.event(RunEvent::Text(text.to_string())),
-        );
-        let output = match result {
-            Ok(output) => output,
+            Ok(Some(task.output.clone()))
+        } else {
+            let input = task_input(&options.input, task, &workspace.paths);
+            let input = with_prior_context(input, &outputs);
+            api.execute(
+                &task.role,
+                &input,
+                &session_id,
+                &workspace_markdown,
+                &task.system_prompt,
+                &mut |text| observer.event(RunEvent::Text(text.to_string())),
+            )
+            .and_then(|output| {
+                if is_code_role(&task.role) {
+                    let before = summary.applied.len();
+                    let result = handle_coder_output(
+                        &output,
+                        options,
+                        &mut summary,
+                        &mut commands,
+                        observer,
+                    );
+                    if summary.applied.len() != before {
+                        workspace = refreshed_workspace(&options.workspace, &summary.applied);
+                        workspace_markdown = workspace.to_markdown();
+                    }
+                    result?;
+                }
+                Ok(Some(output))
+            })
+        };
+        let error = match result {
+            Ok(Some(output)) => {
+                outputs.push((task.clone(), output));
+                None
+            }
+            Ok(None) => None,
             Err(err) => {
+                failed.insert(task.task_id.clone());
                 summary.failed_steps += 1;
-                observer.event(RunEvent::StepFinished {
-                    number,
-                    error: Some(err.to_string()),
-                });
-                continue;
+                failures.push(format!("{} ({}): {err}", task.task_id, task.role));
+                Some(err.to_string())
             }
         };
-        observer.event(RunEvent::StepFinished {
-            number,
-            error: None,
-        });
-
-        if is_code_role(&task.role) {
-            let parsed = parse_output(&output);
-            if options.apply_changes && !parsed.files.is_empty() {
-                let results = apply_changes(&options.workspace, &parsed.files);
-                for result in &results {
-                    if !matches!(result.outcome, crate::apply::ApplyOutcome::Skipped(_))
-                        && let Some(path) =
-                            crate::apply::resolve_in_workspace(&options.workspace, &result.path)
-                        && let Ok(body) = std::fs::read_to_string(path)
-                    {
-                        produced.insert(result.path.clone(), body);
-                    }
-                }
-                summary.applied.extend(results.iter().cloned());
-                observer.event(RunEvent::FilesApplied(results));
-            }
-            commands.extend(parsed.commands);
-        }
-        outputs.push((task.clone(), output));
+        observer.event(RunEvent::StepFinished { number, error });
     }
 
+    // Commands can change files too. Never run them on a preview or a partial plan.
+    let mut skipped_commands = 0;
     for command in commands {
-        let run = match options.commands {
-            CommandPolicy::Run => true,
-            CommandPolicy::Ask => observer.approve_command(&command),
-            CommandPolicy::Skip => false,
-        };
+        let run = options.apply_changes
+            && failed.is_empty()
+            && match options.commands {
+                CommandPolicy::Run => true,
+                CommandPolicy::Ask => observer.approve_command(&command),
+                CommandPolicy::Skip => false,
+            };
         if !run {
+            skipped_commands += 1;
             observer.event(RunEvent::CommandSkipped(command));
             continue;
         }
@@ -981,6 +1055,12 @@ pub fn run_blocking(
         summary.commands.push(result);
     }
 
+    // Commands such as formatters may change what the reviewer should see.
+    if !summary.commands.is_empty() {
+        workspace_markdown =
+            refreshed_workspace(&options.workspace, &summary.applied).to_markdown();
+    }
+
     // Final review.
     observer.event(RunEvent::StepStarted {
         number: total,
@@ -988,18 +1068,20 @@ pub fn run_blocking(
         role: "reviewer".to_string(),
         title: "最終レビュー".to_string(),
     });
-    let ai_outputs = outputs
-        .iter()
-        .filter(|(t, o)| !is_file_search_role(&t.role) && !o.trim().is_empty())
-        .count();
-    let written: Vec<(String, String)> = produced.into_iter().collect();
-    let input = review_input(&options.input, ai_outputs, &written, &summary.commands);
-    let history = prior_context(&workspace_markdown, &outputs);
+    let input = review_input(
+        &options.input,
+        outputs.len(),
+        &summary,
+        &failures,
+        options.apply_changes,
+        skipped_commands,
+    );
+    let input = with_prior_context(input, &outputs);
     match api.execute(
         REVIEW_ROLE,
         &input,
         &session_id,
-        &history,
+        &workspace_markdown,
         "",
         &mut |text| observer.event(RunEvent::Text(text.to_string())),
     ) {
@@ -1114,15 +1196,10 @@ mod tests {
                 "x".repeat(MAX_CHARS_PER_CONTEXT + 10),
             ),
         ];
-        let entries = prior_context("## workspace", &outputs);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].content, "## workspace");
-        assert!(
-            entries[1]
-                .content
-                .starts_with("## 先行タスクの出力: planner — p")
-        );
-        assert!(entries[1].content.ends_with("…(長いため省略)"));
+        let input = with_prior_context("request".to_string(), &outputs);
+        assert!(input.starts_with("## 先行タスクの出力: planner — p"));
+        assert!(input.ends_with("…(長いため省略)\n\nrequest"));
+        assert!(!input.contains("filesearch"));
     }
 
     #[test]
@@ -1135,7 +1212,7 @@ mod tests {
             &mut |t| streamed.push_str(t),
         )
         .unwrap();
-        assert_eq!(streamed, "Hello");
+        assert_eq!(streamed, "Hello!");
         assert_eq!(output, "Hello!");
 
         let mut seen = String::new();
@@ -1156,6 +1233,66 @@ mod tests {
         assert_eq!(error.to_string(), "quota");
     }
 
+    #[test]
+    fn division_events_keep_thinking_out_of_code_and_terminal() {
+        let stream = concat!(
+            "data: {\"type\":\"thinking\",\"text\":\"draft\"}\n\n",
+            "data: {\"type\":\"chunk\",\"text\":\"答え\"}\n\n",
+            "data: {\"type\":\"done\",\"status\":\"success\"}\n\n",
+        );
+        let mut displayed = String::new();
+        let output = read_execute_response("text/event-stream", stream.as_bytes(), &mut |s| {
+            displayed.push_str(s)
+        })
+        .unwrap();
+        assert_eq!(output, "答え");
+        assert_eq!(displayed, output);
+    }
+
+    #[test]
+    fn partial_or_failed_responses_never_return_applicable_output() {
+        let chunk = "data: {\"type\":\"chunk\",\"text\":\"```txt:app.txt\\npartial\\n```\"}\n\n";
+        for tail in [
+            "",
+            "data: {\"type\":\"error\",\"message\":\"quota\"}\n\n",
+            "data: {\"type\":\"done\",\"status\":\"error\",\"errorMsg\":\"quota\"}\n\n",
+            "data: {broken}\n\ndata: {\"type\":\"done\"}\n\n",
+        ] {
+            let stream = format!("{chunk}{tail}");
+            let err = read_execute_response("text/event-stream", stream.as_bytes(), &mut |_| {})
+                .unwrap_err();
+            if tail.contains("quota") {
+                assert_eq!(err.to_string(), "quota");
+            }
+        }
+        for body in [
+            r#"{"status":"error","errorMsg":"quota","output":"partial"}"#,
+            "{}",
+            "invalid",
+        ] {
+            assert!(
+                read_execute_response("application/json", body.as_bytes(), &mut |_| {}).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn command_failures_and_timeouts_fail_the_run() {
+        for (exit_code, timed_out) in [(Some(1), false), (None, false), (None, true)] {
+            let summary = RunSummary {
+                commands: vec![CommandResult {
+                    command: "test".into(),
+                    exit_code,
+                    output: String::new(),
+                    timed_out,
+                }],
+                ..RunSummary::default()
+            };
+            assert!(!summary.succeeded());
+            assert_eq!(summary.failed_commands(), 1);
+        }
+    }
+
     struct Recorder {
         events: Vec<RunEvent>,
         approve: bool,
@@ -1172,7 +1309,9 @@ mod tests {
     }
 
     /// A fake Division API: answers create with a plan, and execute by role.
-    fn fake_api() -> (
+    fn fake_api(
+        planner_output: &'static str,
+    ) -> (
         String,
         std::sync::mpsc::Receiver<(String, serde_json::Value)>,
     ) {
@@ -1187,9 +1326,9 @@ mod tests {
                 let path = request.url().to_string();
                 let _ = tx.send((path.clone(), value.clone()));
                 let sse = |text: &str| {
-                    let data = serde_json::json!({ "text": text }).to_string();
+                    let data = serde_json::json!({ "type": "chunk", "text": text }).to_string();
                     tiny_http::Response::from_string(format!(
-                        "event: chunk\ndata: {data}\n\nevent: done\ndata: {{}}\n\n"
+                        "data: {data}\n\ndata: {{\"type\":\"done\",\"status\":\"success\"}}\n\n"
                     ))
                     .with_header(
                         "Content-Type: text/event-stream"
@@ -1210,7 +1349,7 @@ mod tests {
                         .to_string(),
                     )
                     .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
-                    (_, Some("planner")) => sse("Plan: edit main.txt"),
+                    (_, Some("planner")) => sse(planner_output),
                     (_, Some("coder")) => sse("```txt:main.txt\n<<<SEARCH\nold\n===\nnew\n>>>REPLACE\n```\n```txt:docs/added.txt\nadded\n```\n```bash\necho ran > ran.txt\n```\n"),
                     (_, Some("review")) => sse("判定: 合格"),
                     _ => tiny_http::Response::from_string("not found").with_status_code(404),
@@ -1224,7 +1363,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn runs_a_project_end_to_end_against_the_api() {
-        let (url, requests) = fake_api();
+        let (url, requests) = fake_api("Plan: edit main.txt");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("main.txt"), "old\n").unwrap();
         let options = RunOptions {
@@ -1287,28 +1426,126 @@ mod tests {
         let coder = &requests[2].1;
         assert_eq!(coder["sessionId"], "s1");
         assert!(coder["input"].as_str().unwrap().contains("- `main.txt`"));
-        let history = coder["chatHistory"].as_array().unwrap();
+        let workspace = coder["localWorkspaceContext"].as_str().unwrap();
+        assert!(workspace.contains("### main.txt"));
+        assert!(workspace.contains("old"));
         assert!(
-            history[0]["content"]
-                .as_str()
-                .unwrap()
-                .contains("### main.txt")
-        );
-        assert!(
-            history[1]["content"]
+            coder["input"]
                 .as_str()
                 .unwrap()
                 .contains("Plan: edit main.txt")
         );
+        assert!(coder.get("chatHistory").is_none());
         let review = requests[3].1["input"].as_str().unwrap();
-        assert!(review.contains("### docs/added.txt"));
+        assert!(review.contains("docs/added.txt: 反映済み"));
+        let snapshot = requests[3].1["localWorkspaceContext"].as_str().unwrap();
+        assert!(snapshot.contains("### docs/added.txt"));
+        assert!(snapshot.contains("new\n"));
+        assert!(!snapshot.contains("old\n"));
         assert!(review.contains("`echo ran > ran.txt` — 成功 (exit 0)"));
     }
 
-    #[cfg(unix)]
     #[test]
-    fn skips_commands_and_changes_when_not_allowed() {
-        let (url, _requests) = fake_api();
+    fn failed_prerequisite_blocks_coder_and_informs_review() {
+        let (url, requests) = fake_api("");
+        let dir = tempfile::tempdir().unwrap();
+        let options = RunOptions {
+            api_base_url: url,
+            token: "token".into(),
+            project_id: "p1".into(),
+            workspace: dir.path().to_path_buf(),
+            input: "Update project".into(),
+            apply_changes: true,
+            commands: CommandPolicy::Run,
+        };
+        let mut recorder = Recorder {
+            events: Vec::new(),
+            approve: true,
+        };
+        let summary = run_blocking(&options, &mut recorder).unwrap();
+        assert_eq!(summary.failed_steps, 2);
+        assert!(!summary.succeeded());
+        assert!(summary.applied.is_empty());
+        let requests: Vec<_> = requests.try_iter().collect();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].1["roleSlug"], "review");
+        assert!(
+            requests[2].1["input"]
+                .as_str()
+                .unwrap()
+                .contains("prerequisite t-plan failed")
+        );
+    }
+
+    #[test]
+    fn failed_edit_blocks_commands_and_is_reported_to_reviewer() {
+        let (url, requests) = fake_api("Plan: edit main.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.txt");
+        std::fs::write(&file, "different\n").unwrap();
+        let options = RunOptions {
+            api_base_url: url,
+            token: "token".into(),
+            project_id: "p1".into(),
+            workspace: dir.path().to_path_buf(),
+            input: "Update project".into(),
+            apply_changes: true,
+            commands: CommandPolicy::Run,
+        };
+        let mut recorder = Recorder {
+            events: Vec::new(),
+            approve: true,
+        };
+        let summary = run_blocking(&options, &mut recorder).unwrap();
+        assert_eq!(summary.failed_steps, 1);
+        assert!(!summary.succeeded());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "different\n");
+        assert!(summary.commands.is_empty());
+        assert!(!dir.path().join("ran.txt").exists());
+        let review = requests.try_iter().last().unwrap().1;
+        assert!(
+            review["input"]
+                .as_str()
+                .unwrap()
+                .contains("main.txt: 未反映")
+        );
+        assert!(
+            review["input"]
+                .as_str()
+                .unwrap()
+                .contains("未実行のコマンド")
+        );
+    }
+
+    #[test]
+    fn declining_a_command_keeps_successful_edits() {
+        let (url, _requests) = fake_api("Plan: edit main.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.txt");
+        std::fs::write(&file, "old\n").unwrap();
+        let options = RunOptions {
+            api_base_url: url,
+            token: "token".into(),
+            project_id: "p1".into(),
+            workspace: dir.path().to_path_buf(),
+            input: "Update project".into(),
+            apply_changes: true,
+            commands: CommandPolicy::Ask,
+        };
+        let mut recorder = Recorder {
+            events: Vec::new(),
+            approve: false,
+        };
+        let summary = run_blocking(&options, &mut recorder).unwrap();
+        assert!(summary.succeeded());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "new\n");
+        assert!(summary.commands.is_empty());
+        assert!(!dir.path().join("ran.txt").exists());
+    }
+
+    #[test]
+    fn preview_skips_commands_even_with_automatic_approval() {
+        let (url, requests) = fake_api("Plan: edit main.txt");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("main.txt"), "old\n").unwrap();
         let options = RunOptions {
@@ -1318,11 +1555,11 @@ mod tests {
             workspace: dir.path().to_path_buf(),
             input: "Change old to new".to_string(),
             apply_changes: false,
-            commands: CommandPolicy::Ask,
+            commands: CommandPolicy::Run,
         };
         let mut recorder = Recorder {
             events: Vec::new(),
-            approve: false,
+            approve: true,
         };
         let summary = run_blocking(&options, &mut recorder).unwrap();
         assert_eq!(
@@ -1331,6 +1568,10 @@ mod tests {
         );
         assert!(!dir.path().join("ran.txt").exists());
         assert!(summary.applied.is_empty());
+        assert!(summary.commands.is_empty());
+        assert!(summary.succeeded());
+        let review = requests.try_iter().last().unwrap().1;
+        assert!(review["input"].as_str().unwrap().contains("プレビュー"));
         assert!(
             recorder
                 .events

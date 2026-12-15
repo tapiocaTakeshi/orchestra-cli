@@ -383,7 +383,6 @@ impl App {
         if prompt.is_empty() || self.running.is_some() {
             return;
         }
-        self.input.clear();
         let token = match bearer_token(&self.codex_home, &self.endpoints) {
             Ok(token) => token,
             Err(err) => {
@@ -391,6 +390,7 @@ impl App {
                 return;
             }
         };
+        self.input.clear();
         self.push(LineKind::Text, "");
         self.push(LineKind::User, format!("› {prompt}"));
         self.steps.clear();
@@ -557,10 +557,13 @@ impl App {
     fn on_finished(&mut self, result: Result<RunSummary, String>) {
         self.mode = Mode::Input;
         match result {
-            Ok(summary) if summary.failed_steps > 0 => {
+            Ok(summary) if !summary.succeeded() => {
                 let message = format!(
-                    "{} ステップ中 {} ステップが失敗しました。",
-                    summary.steps, summary.failed_steps
+                    "失敗したステップは {} / {} 件、コマンドは {} / {} 件です。",
+                    summary.failed_steps,
+                    summary.steps,
+                    summary.failed_commands(),
+                    summary.commands.len()
                 );
                 self.push(LineKind::Error, message.clone());
                 self.status = message;
@@ -656,8 +659,11 @@ impl App {
                 self.scroll_from_bottom = self.scroll_from_bottom.saturating_sub(1);
             }
             KeyCode::Char('p') if ctrl => self.open_project_picker(),
-            KeyCode::Char('a') if ctrl => {
+            KeyCode::Char('a') if ctrl && self.running.is_none() => {
                 self.apply_changes = !self.apply_changes;
+            }
+            KeyCode::Char('a') if ctrl => {
+                self.status = "実行中は適用モードを変更できません".to_string();
             }
             KeyCode::Char('l') if ctrl => {
                 self.log.clear();
@@ -736,11 +742,11 @@ impl App {
         let apply = if self.apply_changes {
             "ファイル変更: 適用".green()
         } else {
-            "ファイル変更: 表示のみ".yellow()
+            "プレビュー: 変更・コマンド実行なし".cyan()
         };
         let lines = vec![
             Line::from(vec![
-                " ORCHESTRA ".bold().white().on_red(),
+                " ORCHESTRA ".bold().red().reversed(),
                 "  ".into(),
                 self.project.name.clone().bold(),
                 "  ".into(),
@@ -859,7 +865,7 @@ fn draw_approval(frame: &mut Frame, command: &str) {
     let text = vec![
         Line::from("エージェントが次のコマンドを実行しようとしています:"),
         Line::from(""),
-        Line::from(format!("  {command}")).yellow(),
+        Line::from(format!("  {command}")).cyan(),
         Line::from(""),
         Line::from(vec![
             "y".bold().green(),
@@ -966,6 +972,33 @@ mod tests {
         });
         let statuses: Vec<StepStatus> = app.steps.iter().map(|step| step.status).collect();
         assert_eq!(statuses, vec![StepStatus::Done, StepStatus::Running]);
+    }
+
+    #[test]
+    fn failed_commands_are_not_reported_as_success() {
+        let mut app = app();
+        app.on_finished(Ok(RunSummary {
+            commands: vec![codex_division::orchestrate::CommandResult {
+                command: "test".to_string(),
+                exit_code: Some(1),
+                output: String::new(),
+                timed_out: false,
+            }],
+            ..RunSummary::default()
+        }));
+        assert!(app.status.contains("コマンドは 1 / 1 件"));
+    }
+
+    #[test]
+    fn preview_toggle_cannot_mislabel_an_active_run() {
+        let mut app = app();
+        let toggle = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        app.on_key(toggle);
+        assert!(!app.apply_changes);
+        let (_tx, rx) = mpsc::channel();
+        app.running = Some(rx);
+        app.on_key(toggle);
+        assert!(!app.apply_changes);
     }
 
     #[test]

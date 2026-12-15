@@ -52,12 +52,12 @@ struct DivisionRunArgs {
     #[arg(long = "cd", short = 'C', value_name = "DIR")]
     cwd: Option<PathBuf>,
 
-    /// Show the code the agents write without changing any file.
+    /// Preview the proposed code and commands without writing files or running commands.
     #[arg(long)]
     no_apply: bool,
 
     /// Run the agents' commands without asking.
-    #[arg(long, conflicts_with = "no_commands")]
+    #[arg(long, conflicts_with_all = ["no_commands", "no_apply"])]
     run_commands: bool,
 
     /// Never run the agents' commands.
@@ -256,10 +256,13 @@ fn run_project(
     match codex_division::orchestrate::run_blocking(&options, &mut printer) {
         Ok(summary) => {
             println!();
-            if summary.failed_steps > 0 {
+            if !summary.succeeded() {
                 eprintln!(
-                    "{} of {} steps failed.",
-                    summary.failed_steps, summary.steps
+                    "Failed steps: {}/{}. Failed commands: {}/{}.",
+                    summary.failed_steps,
+                    summary.steps,
+                    summary.failed_commands(),
+                    summary.commands.len()
                 );
                 1
             } else {
@@ -380,5 +383,19 @@ impl RunObserver for Printer {
         }
         self.at_line_start = true;
         matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_cannot_force_command_execution() {
+        let args = ["division", "run", "update files", "--no-apply"];
+        assert!(DivisionCli::try_parse_from(args).is_ok());
+        let err =
+            DivisionCli::try_parse_from(args.into_iter().chain(["--run-commands"])).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 }

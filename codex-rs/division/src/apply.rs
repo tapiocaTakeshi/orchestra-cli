@@ -62,6 +62,11 @@ const COMMAND_LANGUAGES: [&str; 6] = ["bash", "sh", "shell", "terminal", "cmd", 
 
 /// Finds the file blocks and commands in a role's output.
 pub fn parse_output(output: &str) -> ParsedOutput {
+    try_parse_output(output).unwrap_or_default()
+}
+
+/// Validate the whole response before applying even the first file or command.
+pub fn try_parse_output(output: &str) -> Result<ParsedOutput, String> {
     let mut parsed = ParsedOutput::default();
     let mut lines = output.lines();
     while let Some(line) = lines.next() {
@@ -77,14 +82,20 @@ pub fn parse_output(output: &str) -> ParsedOutput {
             }
             continue;
         }
+        let (language, path) = parse_info(info);
+        let is_command = COMMAND_LANGUAGES.contains(&language.to_ascii_lowercase().as_str());
         let mut body = Vec::new();
+        let mut closed = false;
         for inner in lines.by_ref() {
             if inner.trim() == "```" {
+                closed = true;
                 break;
             }
             body.push(inner);
         }
-        let (language, path) = parse_info(info);
+        if !closed && (path.is_some() || is_command) {
+            return Err(format!("unclosed code block: {info}"));
+        }
         let mut code = body.join("\n");
         if !code.is_empty() {
             code.push('\n');
@@ -93,12 +104,12 @@ pub fn parse_output(output: &str) -> ParsedOutput {
             continue;
         }
         match path {
-            None if COMMAND_LANGUAGES.contains(&language.to_ascii_lowercase().as_str()) => {
+            None if is_command => {
                 parsed.commands.push(code.trim().to_string());
             }
             None => {}
             Some(path) => {
-                let kind = match parse_search_replace(&code) {
+                let kind = match parse_search_replace(&code).map_err(|e| format!("{path}: {e}"))? {
                     Some(pairs) => FileChangeKind::Edit(pairs),
                     None => FileChangeKind::Write(code),
                 };
@@ -106,7 +117,7 @@ pub fn parse_output(output: &str) -> ParsedOutput {
             }
         }
     }
-    parsed
+    Ok(parsed)
 }
 
 /// Splits a fence's info string into its language and its file path, if any:
@@ -145,8 +156,8 @@ fn marker_line(line: &str, mark: char, labels: &[&str]) -> bool {
 
 /// Reads the SEARCH/REPLACE pairs of a block, in any of the variants roles write
 /// (`<<<SEARCH`/`===`/`>>>REPLACE`, `<<<<<<< ORIGINAL`/`=======`/`>>>>>>> UPDATED`).
-/// Returns `None` when the block holds none.
-fn parse_search_replace(code: &str) -> Option<Vec<SearchReplace>> {
+/// Only a block without edit markers can be treated as a whole-file write.
+fn parse_search_replace(code: &str) -> Result<Option<Vec<SearchReplace>>, String> {
     #[derive(PartialEq)]
     enum State {
         Outside,
@@ -158,26 +169,35 @@ fn parse_search_replace(code: &str) -> Option<Vec<SearchReplace>> {
     let mut search = Vec::new();
     let mut replace = Vec::new();
     for line in code.lines() {
-        match state {
-            State::Outside if marker_line(line, '<', &["SEARCH", "ORIGINAL"]) => {
-                state = State::Search;
+        if marker_line(line, '<', &["SEARCH", "ORIGINAL"]) {
+            if state != State::Outside {
+                return Err("nested SEARCH block".to_string());
             }
-            State::Outside => {}
-            State::Search if marker_line(line, '=', &[]) => state = State::Replace,
-            State::Search => search.push(line),
-            State::Replace if marker_line(line, '>', &["REPLACE", "UPDATED"]) => {
-                pairs.push(SearchReplace {
-                    search: search.join("\n"),
-                    replace: replace.join("\n"),
-                });
-                search.clear();
-                replace.clear();
-                state = State::Outside;
+            state = State::Search;
+        } else if marker_line(line, '>', &["REPLACE", "UPDATED"]) {
+            if state != State::Replace {
+                return Err("unexpected REPLACE marker".to_string());
             }
-            State::Replace => replace.push(line),
+            pairs.push(SearchReplace {
+                search: search.join("\n"),
+                replace: replace.join("\n"),
+            });
+            search.clear();
+            replace.clear();
+            state = State::Outside;
+        } else {
+            match state {
+                State::Outside => {}
+                State::Search if marker_line(line, '=', &[]) => state = State::Replace,
+                State::Search => search.push(line),
+                State::Replace => replace.push(line),
+            }
         }
     }
-    (!pairs.is_empty()).then_some(pairs)
+    if state != State::Outside {
+        return Err("incomplete SEARCH/REPLACE block".to_string());
+    }
+    Ok((!pairs.is_empty()).then_some(pairs))
 }
 
 /// Resolves a path a role wrote under the workspace root. Refuses absolute
@@ -436,6 +456,23 @@ nope\n\
             replace: "y".to_string(),
         }];
         assert!(apply_search_replace("x\nx\n", &ambiguous).is_err());
+    }
+
+    #[test]
+    fn rejects_incomplete_edits_and_commands_before_applying_anything() {
+        let first = "```txt:first.txt\nok\n```\n";
+        for block in [
+            "```txt:app.txt\npartial",
+            "```bash\necho partial",
+            "```txt:app.txt\n<<<SEARCH\nold\n===\nnew\n```",
+            "```txt:app.txt\n<<<SEARCH\nold\n>>>REPLACE\n```",
+            "```txt:app.txt\n<<<SEARCH\na\n===\nb\n>>>REPLACE\n<<<SEARCH\nc\n```",
+            "```txt:app.txt\n<<<SEARCH\na\n<<<SEARCH\nb\n===\nc\n>>>REPLACE\n```",
+        ] {
+            let response = format!("{first}{block}");
+            assert!(try_parse_output(&response).is_err(), "{block}");
+            assert_eq!(parse_output(&response), ParsedOutput::default());
+        }
     }
 
     #[test]
