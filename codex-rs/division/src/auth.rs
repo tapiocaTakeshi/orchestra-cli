@@ -126,6 +126,9 @@ pub struct DivisionAuth {
     /// Division API key (`ak_...`). Only set for Plus accounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    /// Whether the Division API has accepted `api_key` once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub api_key_verified: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -521,31 +524,89 @@ const REFRESH_MARGIN_SECS: i64 = 10 * 60;
 
 /// Returns a bearer token for the Division API from the saved credentials.
 ///
-/// The Division API key is preferred because it does not expire. Otherwise the
+/// The Division API key is preferred because it does not expire. A key that has
+/// not been used yet is checked against the API first: a key the API does not
+/// know (for example a stale one copied from the profile) is dropped from the
+/// saved credentials, and the session token is used instead. Otherwise the
 /// Supabase access token is used, refreshed and saved first when it is about
 /// to expire. Returns `Ok(None)` when no Division account is signed in.
 pub fn bearer_token_blocking(
     codex_home: &Path,
     endpoints: &DivisionAuthEndpoints,
 ) -> Result<Option<String>> {
-    let Some(auth) = load_auth(codex_home)? else {
+    let Some(mut auth) = load_auth(codex_home)? else {
         return Ok(None);
     };
-    if let Some(api_key) = auth.api_key.as_deref().filter(|key| !key.is_empty()) {
-        return Ok(Some(api_key.to_string()));
+    if let Some(api_key) = auth.api_key.clone().filter(|key| !key.is_empty()) {
+        if auth.api_key_verified {
+            return Ok(Some(api_key));
+        }
+        match check_api_key_blocking(endpoints, &api_key) {
+            ApiKeyCheck::Accepted => {
+                auth.api_key_verified = true;
+                save_auth(codex_home, &auth)?;
+                return Ok(Some(api_key));
+            }
+            // The API could not be asked: use the key and check it next time.
+            ApiKeyCheck::Unknown => return Ok(Some(api_key)),
+            ApiKeyCheck::Rejected => {
+                auth.api_key = None;
+                auth.api_key_verified = false;
+                save_auth(codex_home, &auth)?;
+                return session_token_blocking(codex_home, endpoints, auth, Some(&api_key))
+                    .map(Some);
+            }
+        }
     }
+    session_token_blocking(codex_home, endpoints, auth, None).map(Some)
+}
+
+/// The Supabase access token, refreshed and saved first when it is about to expire.
+fn session_token_blocking(
+    codex_home: &Path,
+    endpoints: &DivisionAuthEndpoints,
+    auth: DivisionAuth,
+    rejected_api_key: Option<&str>,
+) -> Result<String> {
     if !access_token_expiring(&auth, now_unix()) {
-        return Ok(Some(auth.access_token));
+        return Ok(auth.access_token);
     }
-    let refreshed = refresh_blocking(endpoints, &auth)?;
+    let mut refreshed = refresh_blocking(endpoints, &auth)?;
+    // A refresh looks the API key up again; keep a key the API rejected out.
+    if refreshed.api_key.is_some() && refreshed.api_key.as_deref() == rejected_api_key {
+        refreshed.api_key = None;
+    }
+    let token = refreshed.access_token.clone();
     save_auth(codex_home, &refreshed)?;
-    Ok(Some(
-        refreshed
-            .api_key
-            .clone()
-            .filter(|key| !key.is_empty())
-            .unwrap_or(refreshed.access_token),
-    ))
+    Ok(token)
+}
+
+enum ApiKeyCheck {
+    Accepted,
+    Rejected,
+    Unknown,
+}
+
+/// Asks the Division API whether it knows `api_key`, with `GET /api/projects`,
+/// which answers 401 to a key that is not in its key table.
+fn check_api_key_blocking(endpoints: &DivisionAuthEndpoints, api_key: &str) -> ApiKeyCheck {
+    let Ok(client) = http_client() else {
+        return ApiKeyCheck::Unknown;
+    };
+    let response = client
+        .get(format!(
+            "{}/api/projects",
+            endpoints.api_base_url.trim_end_matches('/')
+        ))
+        .bearer_auth(api_key)
+        .send();
+    match response {
+        Ok(response) if response.status().is_success() => ApiKeyCheck::Accepted,
+        Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
+            ApiKeyCheck::Rejected
+        }
+        _ => ApiKeyCheck::Unknown,
+    }
 }
 
 fn access_token_expiring(auth: &DivisionAuth, now: i64) -> bool {
@@ -595,11 +656,15 @@ fn finish_session_blocking(
             "Supabase セッションを取得できませんでした。".to_string(),
         ));
     };
-    let (plan, mut api_key) = fetch_plan_and_api_key(client, endpoints, &user.id, &access_token);
-    // As in the IDE, only Plus accounts get a Division API key.
-    if plan == DivisionPlan::Plus && api_key.is_none() {
+    let (plan, profile_api_key) =
+        fetch_plan_and_api_key(client, endpoints, &user.id, &access_token);
+    let mut api_key = None;
+    // As in the IDE, only Plus accounts get a Division API key. The API checks keys
+    // against its key table, so a key from there wins over the profile's copy.
+    if plan == DivisionPlan::Plus {
         match fetch_or_create_api_key(client, endpoints, &user.id, &access_token) {
             Ok(key) => api_key = Some(key),
+            Err(_) if profile_api_key.is_some() => api_key = profile_api_key,
             Err(err) => eprintln!(
                 "警告: Division API キーを取得できませんでした ({err})。セッショントークンで接続しますが、API に拒否される場合があります。"
             ),
@@ -617,6 +682,7 @@ fn finish_session_blocking(
         expires_at: session.expires_at,
         plan,
         api_key,
+        api_key_verified: false,
     })
 }
 
@@ -747,7 +813,67 @@ mod tests {
             expires_at,
             plan: DivisionPlan::Plus,
             api_key: api_key.map(str::to_string),
+            api_key_verified: false,
         }
+    }
+
+    /// A one-request fake Division API answering `status`; returns its base URL.
+    fn fake_api(status: u16) -> String {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        std::thread::spawn(move || {
+            if let Ok(request) = server.recv() {
+                let _ = request.respond(Response::from_string("{}").with_status_code(status));
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn rejected_api_key_is_dropped_for_the_session_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoints = DivisionAuthEndpoints {
+            supabase_url: "http://127.0.0.1:9".into(),
+            api_base_url: fake_api(401),
+            ..DivisionAuthEndpoints::default()
+        };
+        save_auth(
+            dir.path(),
+            &sample_auth(Some(now_unix() + 3600), Some("ak_stale")),
+        )
+        .unwrap();
+        assert_eq!(
+            bearer_token_blocking(dir.path(), &endpoints).unwrap(),
+            Some("access".to_string())
+        );
+        let saved = load_auth(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.api_key, None);
+        assert!(!saved.api_key_verified);
+    }
+
+    #[test]
+    fn accepted_api_key_is_checked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoints = DivisionAuthEndpoints {
+            supabase_url: "http://127.0.0.1:9".into(),
+            api_base_url: fake_api(200),
+            ..DivisionAuthEndpoints::default()
+        };
+        save_auth(dir.path(), &sample_auth(Some(1), Some("ak_good"))).unwrap();
+        assert_eq!(
+            bearer_token_blocking(dir.path(), &endpoints).unwrap(),
+            Some("ak_good".to_string())
+        );
+        assert!(load_auth(dir.path()).unwrap().unwrap().api_key_verified);
+        // The fake API is gone now: a verified key needs no second check.
+        let offline = DivisionAuthEndpoints {
+            api_base_url: "http://127.0.0.1:9".into(),
+            ..endpoints
+        };
+        assert_eq!(
+            bearer_token_blocking(dir.path(), &offline).unwrap(),
+            Some("ak_good".to_string())
+        );
     }
 
     #[test]
@@ -771,9 +897,11 @@ mod tests {
     #[test]
     fn bearer_token_prefers_api_key_then_fresh_access_token() {
         let dir = tempfile::tempdir().unwrap();
-        // Unreachable endpoints: none of these cases may need a refresh.
+        // Unreachable endpoints: none of these cases may need a refresh, and an
+        // API key that cannot be checked is still used.
         let endpoints = DivisionAuthEndpoints {
             supabase_url: "http://127.0.0.1:9".into(),
+            api_base_url: "http://127.0.0.1:9".into(),
             ..DivisionAuthEndpoints::default()
         };
         assert_eq!(bearer_token_blocking(dir.path(), &endpoints).unwrap(), None);
@@ -803,6 +931,7 @@ mod tests {
             expires_at: Some(1),
             plan: DivisionPlan::Plus,
             api_key: Some("ak_x".into()),
+            api_key_verified: true,
         };
         save_auth(dir.path(), &auth).unwrap();
         assert_eq!(load_auth(dir.path()).unwrap(), Some(auth));

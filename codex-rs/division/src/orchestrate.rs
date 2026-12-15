@@ -48,6 +48,8 @@ const REVIEW_ROLE: &str = "review";
 pub enum DivisionRunError {
     #[error("could not reach the Division API: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("the Division API did not accept your sign-in. Run `orchestra login` again")]
+    Unauthorized,
     #[error("the Division API answered HTTP {status}: {body}")]
     Api { status: u16, body: String },
     #[error("{0}")]
@@ -70,6 +72,9 @@ pub(crate) fn error_for_response(
     let status = response.status();
     if status.is_success() {
         return Ok(response);
+    }
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(DivisionRunError::Unauthorized);
     }
     let body = response.text().unwrap_or_default();
     Err(DivisionRunError::Api {
