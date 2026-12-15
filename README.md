@@ -54,12 +54,13 @@ orchestra division use "main project"     # choose the project to run as (name o
 orchestra division run "Add a login page" # run in the current folder
 ```
 
-- The CLI sends the text of the folder's files to the Division API, so the roles can see the code. It skips `node_modules`, `.git`, build folders and `.env` files, and stops at 400 files or 180,000 characters.
-- Code that coder roles write as ` ```lang:path ` blocks or SEARCH/REPLACE edits is applied to the folder. Use `--no-apply` to only show it.
+- The CLI sends a file list and up to 400 text files (180,000 bytes total) to Division. It skips `node_modules`, `.git`, build folders, `.codex`, `division_auth.json` and environment files such as `.env.local` and `prod.env`. Other files may contain secrets. Check the folder before running.
+- Each role receives previous results and a workspace snapshot. After a coder edits files, the CLI refreshes the snapshot and gives changed files priority within the limits.
+- The CLI applies code from complete ` ```lang:path ` blocks and SEARCH/REPLACE edits. Use `--no-apply` to preview code and commands. Preview still calls Division, but never writes proposed files or runs commands. It cannot be combined with `--run-commands`.
 - Commands the roles write are run in the folder only after you confirm each one. Use `--run-commands` to run them without asking, or `--no-commands` to never run them. Without a terminal, commands are not run unless you pass `--run-commands`.
 - `-p` picks a project for one run, and `-C` runs in another folder. The request can also come from stdin.
 
-Unlike Orchestra, the CLI runs every step in order: it does not stop for approval, repeat loops or run steps in parallel.
+The CLI runs steps sequentially. If a step fails, the CLI skips dependent steps and queued commands. Independent steps and the final review can still run. Changes already applied remain on disk. A failed step, unapplied edit or failed command makes `orchestra division run` exit with status 1.
 
 ### Orchestra TUI
 
@@ -69,7 +70,7 @@ Unlike Orchestra, the CLI runs every step in order: it does not stop for approva
 | --- | --- |
 | Enter | Run the request |
 | Ctrl+P | Choose the Division project |
-| Ctrl+A | Switch between applying file changes and only showing them |
+| Ctrl+A | Before a run, switch between applying changes and previewing without running commands |
 | PgUp / PgDn | Scroll the output |
 | Ctrl+L | Clear the output |
 | y / n | Run or skip a command the agents want to run |

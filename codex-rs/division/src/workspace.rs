@@ -3,10 +3,13 @@
 //! The Division API runs on a server and cannot see the user's files, so the CLI
 //! sends their text. The limits follow Orchestra's file search.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 
-const IGNORED_DIRS: [&str; 20] = [
+const IGNORED_DIRS: [&str; 21] = [
+    ".codex",
     "node_modules",
     ".git",
     ".next",
@@ -29,19 +32,20 @@ const IGNORED_DIRS: [&str; 20] = [
     ".DS_Store",
 ];
 
-const TEXT_EXTENSIONS: [&str; 46] = [
+const TEXT_EXTENSIONS: [&str; 45] = [
     "ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "md", "mdx", "html", "css", "scss", "sass",
     "less", "vue", "svelte", "py", "rb", "go", "rs", "java", "kt", "swift", "dart", "c", "cpp",
     "h", "hpp", "cs", "php", "sh", "bash", "zsh", "yml", "yaml", "toml", "xml", "txt", "sql",
-    "graphql", "gradle", "ini", "cfg", "conf", "lock", "env",
+    "graphql", "gradle", "ini", "cfg", "conf", "lock",
 ];
 
 /// Files that are never sent, even with a text extension.
-const SKIPPED_FILES: [&str; 5] = [
+const SKIPPED_FILES: [&str; 6] = [
     "package-lock.json",
     "pnpm-lock.yaml",
     "yarn.lock",
-    "Cargo.lock",
+    "cargo.lock",
+    "division_auth.json",
     ".env",
 ];
 
@@ -117,12 +121,20 @@ fn fence_for(text: &str) -> String {
 /// Reads the text files under `root`, within the size limits. Files are taken
 /// in path order, shallow ones first.
 pub fn collect_workspace(root: &Path) -> WorkspaceContext {
+    collect_with_priority(root, &HashSet::new())
+}
+
+/// Give changed files the first share of the budget without bypassing exclusions.
+pub(crate) fn collect_with_priority(root: &Path, changed: &HashSet<PathBuf>) -> WorkspaceContext {
     let mut paths = Vec::new();
     walk(root, root, &mut paths);
     paths.sort_by(|a, b| {
         let depth = |p: &String| p.matches('/').count();
         depth(a).cmp(&depth(b)).then_with(|| a.cmp(b))
     });
+    if !changed.is_empty() {
+        paths.sort_by_cached_key(|path| !changed.contains(&root.join(path)));
+    }
 
     let mut context = WorkspaceContext::default();
     let mut total = 0usize;
@@ -170,7 +182,11 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
             }
             continue;
         }
-        if SKIPPED_FILES.contains(&name.as_ref()) || name.starts_with(".env.") {
+        let lower = name.to_ascii_lowercase();
+        if !file_type.is_file()
+            || SKIPPED_FILES.contains(&lower.as_str())
+            || lower.starts_with(".env.")
+        {
             continue;
         }
         let extension = path
@@ -225,6 +241,30 @@ mod tests {
         assert!(markdown.contains("- `src/main.ts`"));
         assert!(markdown.contains("### src/deep/util.rs\n\n```\nfn x() {}\n```"));
         assert!(!markdown.contains("SECRET"));
+    }
+
+    #[test]
+    fn changed_files_take_priority_but_credentials_stay_excluded() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::create_dir(root.join(".codex")).unwrap();
+        for path in [
+            "prod.env",
+            ".ENV.local",
+            "division_auth.json",
+            ".codex/auth.json",
+        ] {
+            fs::write(root.join(path), "private").unwrap();
+        }
+        fs::write(root.join("a.txt"), "a".repeat(100_000)).unwrap();
+        fs::write(root.join("src/b.txt"), "b".repeat(90_000)).unwrap();
+        let changed = HashSet::from([root.join("src/b.txt"), root.join("prod.env")]);
+        let context = collect_with_priority(root, &changed);
+        assert_eq!(context.paths, ["src/b.txt", "a.txt"]);
+        assert_eq!(context.files.len(), 1);
+        assert_eq!(context.files[0].0, "src/b.txt");
+        assert!(!context.to_markdown().contains("private"));
     }
 
     #[test]
