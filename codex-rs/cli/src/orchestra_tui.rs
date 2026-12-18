@@ -4,10 +4,15 @@
 //! and a request box at the bottom. Each run happens on a worker thread; its
 //! [`RunEvent`]s reach the UI through a channel, and command approvals come back
 //! through a reply channel.
+//!
+//! Ctrl+R (or `--remote-control`) turns on remote control through the Division relay
+//! ([`codex_division::remote`]): the screen is mirrored to a pairing URL, and requests and
+//! approvals sent from that page run here as if they had been typed.
 
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
@@ -23,6 +28,11 @@ use codex_division::orchestrate::RunOptions;
 use codex_division::orchestrate::RunSummary;
 use codex_division::projects::DivisionProject;
 use codex_division::projects::SelectedProject;
+use codex_division::remote::RemoteCommand;
+use codex_division::remote::RemoteEvent;
+use codex_division::remote::RemoteLink;
+use codex_division::remote::RemoteSessionInfo;
+use codex_division::remote::RemoteStep;
 use crossterm::event::Event;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -65,6 +75,11 @@ pub struct OrchestraTuiArgs {
     /// The folder the agents read and change. Defaults to the current folder.
     #[arg(long = "cd", short = 'C', value_name = "DIR")]
     pub cwd: Option<PathBuf>,
+
+    /// Turn on remote control at start: show a URL to run requests here from a phone or
+    /// another PC (through Division). Ctrl+R turns it on and off in the TUI.
+    #[arg(long = "remote-control")]
+    pub remote_control: bool,
 }
 
 pub async fn run_orchestra_tui(args: OrchestraTuiArgs) -> ! {
@@ -99,6 +114,9 @@ fn run_blocking(args: OrchestraTuiArgs) -> Result<(), String> {
     let project = resolve_project(&codex_home, &endpoints, &token, args.project.as_deref())?;
 
     let mut app = App::new(codex_home, endpoints, workspace, project);
+    if args.remote_control {
+        app.toggle_remote();
+    }
     let mut terminal = TerminalGuard::enter().map_err(|err| err.to_string())?;
     let result = app.run(&mut terminal.terminal);
     drop(terminal);
@@ -232,6 +250,17 @@ enum StepStatus {
     Failed,
 }
 
+impl StepStatus {
+    fn name(self) -> &'static str {
+        match self {
+            StepStatus::Pending => "pending",
+            StepStatus::Running => "running",
+            StepStatus::Done => "done",
+            StepStatus::Failed => "failed",
+        }
+    }
+}
+
 struct Step {
     role: String,
     title: String,
@@ -249,6 +278,17 @@ enum LineKind {
 }
 
 impl LineKind {
+    fn name(self) -> &'static str {
+        match self {
+            LineKind::Text => "text",
+            LineKind::Info => "info",
+            LineKind::Heading => "heading",
+            LineKind::Command => "command",
+            LineKind::Error => "error",
+            LineKind::User => "user",
+        }
+    }
+
     fn style(self) -> Style {
         match self {
             LineKind::Text => Style::default(),
@@ -294,6 +334,10 @@ struct App {
     mode: Mode,
     status: String,
     should_quit: bool,
+    /// Remote control through the Division relay, when on.
+    remote: Option<RemoteLink>,
+    /// The plan and footer state last sent to the relay, so only changes are sent.
+    remote_sent: Option<(Vec<RemoteStep>, RemoteEvent)>,
 }
 
 impl App {
@@ -318,6 +362,8 @@ impl App {
             mode: Mode::Input,
             status: "依頼を入力して Enter で実行".to_string(),
             should_quit: false,
+            remote: None,
+            remote_sent: None,
         };
         app.push(LineKind::Heading, "Orchestra — Division Project");
         app.push(
@@ -330,6 +376,8 @@ impl App {
     fn run(&mut self, terminal: &mut Term) -> io::Result<()> {
         while !self.should_quit {
             self.drain_worker();
+            self.drain_remote();
+            self.sync_remote();
             terminal.draw(|frame| self.draw(frame))?;
             if crossterm::event::poll(Duration::from_millis(50))? {
                 match crossterm::event::read()? {
@@ -349,13 +397,21 @@ impl App {
     // ── log ──────────────────────────────────────────────────────────────
 
     fn push(&mut self, kind: LineKind, text: impl Into<String>) {
-        for line in text.into().split('\n') {
+        let text = text.into();
+        for line in text.split('\n') {
             self.log.push((kind, line.to_string()));
         }
         self.log_open = false;
+        self.mirror(RemoteEvent::Line {
+            kind: kind.name().to_string(),
+            text,
+        });
     }
 
     fn push_stream(&mut self, text: &str) {
+        self.mirror(RemoteEvent::Stream {
+            text: text.to_string(),
+        });
         let mut parts = text.split('\n');
         if let Some(first) = parts.next() {
             match self.log.last_mut() {
@@ -380,6 +436,10 @@ impl App {
 
     fn start_run(&mut self) {
         let prompt = self.input.trim().to_string();
+        self.start_run_with(prompt);
+    }
+
+    fn start_run_with(&mut self, prompt: String) {
         if prompt.is_empty() || self.running.is_some() {
             return;
         }
@@ -390,7 +450,9 @@ impl App {
                 return;
             }
         };
-        self.input.clear();
+        if self.input.trim() == prompt {
+            self.input.clear();
+        }
         self.push(LineKind::Text, "");
         self.push(LineKind::User, format!("› {prompt}"));
         self.steps.clear();
@@ -669,9 +731,165 @@ impl App {
                 self.log.clear();
                 self.log_open = false;
                 self.scroll_from_bottom = 0;
+                self.mirror(RemoteEvent::Clear {});
             }
+            KeyCode::Char('r') if ctrl => self.toggle_remote(),
             KeyCode::Char(c) if !ctrl => self.input.push(c),
             _ => {}
+        }
+    }
+
+    // ── remote control ───────────────────────────────────────────────────
+
+    fn mirror(&self, event: RemoteEvent) {
+        if let Some(remote) = &self.remote {
+            remote.send(event);
+        }
+    }
+
+    fn toggle_remote(&mut self) {
+        if self.remote.take().is_some() {
+            self.remote_sent = None;
+            self.push(
+                LineKind::Info,
+                "リモート操作をオフにしました。URL は使えなくなりました。",
+            );
+            return;
+        }
+        let codex_home = self.codex_home.clone();
+        let endpoints = self.endpoints.clone();
+        let tokens: codex_division::remote::TokenSource =
+            Arc::new(move || bearer_token(&codex_home, &endpoints).ok());
+        let info = RemoteSessionInfo {
+            name: remote_session_name(&self.workspace),
+            workspace: Some(self.workspace.display().to_string()),
+            project_id: Some(self.project.id.clone()),
+            project_name: Some(self.project.name.clone()),
+        };
+        self.status = "リモート操作を準備しています…".to_string();
+        match RemoteLink::start(&self.endpoints.api_base_url, tokens, &info) {
+            Ok(link) => {
+                let url = link.url.clone();
+                // The page starts empty: send what is on screen now.
+                for (kind, text) in &self.log {
+                    link.send(RemoteEvent::Line {
+                        kind: kind.name().to_string(),
+                        text: text.clone(),
+                    });
+                }
+                self.remote = Some(link);
+                self.remote_sent = None;
+                self.push(LineKind::Text, "");
+                self.push(LineKind::Heading, "リモート操作: オン");
+                self.push(
+                    LineKind::Info,
+                    "次の URL をスマートフォンや別の PC で開くと、この画面を見ながら依頼を送れます。",
+                );
+                self.push(LineKind::Command, url);
+                self.push(
+                    LineKind::Info,
+                    "URL を知っている人はこのフォルダで依頼を実行できます。共有しないでください。Ctrl+R でオフにします。",
+                );
+                self.status = "リモート操作: オン".to_string();
+            }
+            Err(err) => {
+                self.push(
+                    LineKind::Error,
+                    format!("リモート操作を開始できませんでした: {err}"),
+                );
+                self.status = "リモート操作を開始できませんでした".to_string();
+            }
+        }
+    }
+
+    fn drain_remote(&mut self) {
+        let mut commands = Vec::new();
+        if let Some(remote) = &self.remote {
+            while let Some(command) = remote.try_command() {
+                commands.push(command);
+            }
+        }
+        for command in commands {
+            self.on_remote_command(command);
+        }
+    }
+
+    fn on_remote_command(&mut self, command: RemoteCommand) {
+        match command {
+            RemoteCommand::Request(prompt) => {
+                if self.running.is_some() || !matches!(self.mode, Mode::Input) {
+                    self.push(
+                        LineKind::Error,
+                        format!("実行中のため、リモートからの依頼は受け付けませんでした: {prompt}"),
+                    );
+                    return;
+                }
+                self.push(LineKind::Info, "リモートから依頼を受け取りました。");
+                self.start_run_with(prompt);
+            }
+            RemoteCommand::Approve(answer) => {
+                if let Mode::Approve { .. } = self.mode
+                    && let Mode::Approve { command, reply } =
+                        std::mem::replace(&mut self.mode, Mode::Input)
+                {
+                    let verdict = if answer { "許可" } else { "拒否" };
+                    self.push(
+                        LineKind::Info,
+                        format!("リモートでコマンドを{verdict}しました: {command}"),
+                    );
+                    let _ = reply.send(answer);
+                    self.status = "実行中…".to_string();
+                }
+            }
+            RemoteCommand::Ended(reason) => {
+                self.remote = None;
+                self.remote_sent = None;
+                self.push(
+                    LineKind::Error,
+                    format!("リモート操作を終了しました: {reason}"),
+                );
+            }
+        }
+    }
+
+    /// Sends the plan and the footer state when they changed.
+    fn sync_remote(&mut self) {
+        let Some(remote) = &self.remote else {
+            return;
+        };
+        let steps: Vec<RemoteStep> = self
+            .steps
+            .iter()
+            .map(|step| RemoteStep {
+                role: step.role.clone(),
+                title: step.title.clone(),
+                status: step.status.name().to_string(),
+            })
+            .collect();
+        let status = RemoteEvent::Status {
+            status: self.status.clone(),
+            running: self.running.is_some(),
+            apply_changes: self.apply_changes,
+            project: self.project.name.clone(),
+            approval: match &self.mode {
+                Mode::Approve { command, .. } => Some(command.clone()),
+                _ => None,
+            },
+        };
+        let (steps_changed, status_changed) = match &self.remote_sent {
+            Some((sent_steps, sent_status)) => (*sent_steps != steps, *sent_status != status),
+            None => (true, true),
+        };
+        if steps_changed {
+            remote.send(RemoteEvent::Steps {
+                steps: steps.clone(),
+            });
+        }
+        if status_changed {
+            remote.send(status.clone());
+        }
+        if steps_changed || status_changed {
+            self.remote_sent = Some((steps, status));
         }
     }
 
@@ -751,6 +969,11 @@ impl App {
                 self.project.name.clone().bold(),
                 "  ".into(),
                 apply,
+                if self.remote.is_some() {
+                    "  リモート操作: オン".magenta().bold()
+                } else {
+                    "".into()
+                },
             ]),
             Line::from(vec![
                 " ".into(),
@@ -836,7 +1059,7 @@ impl App {
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
-        let keys = " Enter 実行 · Ctrl+P プロジェクト · Ctrl+A 適用切替 · PgUp/PgDn スクロール · Ctrl+L 消去 · Ctrl+C 終了";
+        let keys = " Enter 実行 · Ctrl+P プロジェクト · Ctrl+A 適用切替 · Ctrl+R リモート · PgUp/PgDn スクロール · Ctrl+L 消去 · Ctrl+C 終了";
         let line = Line::from(vec![
             Span::styled(
                 format!(" {} ", self.status),
@@ -845,6 +1068,21 @@ impl App {
             keys.dark_gray(),
         ]);
         frame.render_widget(Paragraph::new(line), area);
+    }
+}
+
+/// The name the control page shows for this CLI: the computer and the folder.
+fn remote_session_name(workspace: &Path) -> String {
+    let host = ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()));
+    let folder = workspace
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| workspace.display().to_string());
+    match host {
+        Some(host) => format!("{host} — {folder}"),
+        None => folder,
     }
 }
 
@@ -1012,6 +1250,45 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         assert_eq!(answer.recv().unwrap(), true);
         assert!(matches!(app.mode, Mode::Input));
+    }
+
+    #[test]
+    fn remote_requests_wait_for_the_current_run() {
+        let mut app = app();
+        let (_tx, rx) = mpsc::channel();
+        app.running = Some(rx);
+        app.input = "typing".to_string();
+        app.on_remote_command(RemoteCommand::Request("build it".to_string()));
+        assert_eq!(
+            texts(&app),
+            vec!["実行中のため、リモートからの依頼は受け付けませんでした: build it"]
+        );
+        assert_eq!(app.input, "typing");
+    }
+
+    #[test]
+    fn remote_approval_answers_the_worker() {
+        let mut app = app();
+        let (reply, answer) = mpsc::channel();
+        app.mode = Mode::Approve {
+            command: "npm test".to_string(),
+            reply,
+        };
+        app.on_remote_command(RemoteCommand::Approve(true));
+        assert_eq!(answer.recv().ok(), Some(true));
+        assert!(matches!(app.mode, Mode::Input));
+        assert_eq!(
+            texts(&app),
+            vec!["リモートでコマンドを許可しました: npm test"]
+        );
+    }
+
+    #[test]
+    fn remote_approval_without_a_question_is_ignored() {
+        let mut app = app();
+        app.on_remote_command(RemoteCommand::Approve(true));
+        assert!(matches!(app.mode, Mode::Input));
+        assert!(app.log.is_empty());
     }
 
     #[test]
