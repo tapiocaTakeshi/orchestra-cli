@@ -1171,6 +1171,7 @@ async fn dispatch_cli(
             run_orchestra_tui(OrchestraTuiArgs {
                 project: None,
                 cwd: interactive.cwd.clone(),
+                remote_control: false,
             })
             .await;
         }
@@ -1179,6 +1180,7 @@ async fn dispatch_cli(
         run_orchestra_tui(OrchestraTuiArgs {
             project: None,
             cwd: interactive.cwd.clone(),
+            remote_control: false,
         })
         .await;
     }

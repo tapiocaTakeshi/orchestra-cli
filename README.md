@@ -71,12 +71,19 @@ The CLI runs steps sequentially. If a step fails, the CLI skips dependent steps 
 | Enter | Run the request |
 | Ctrl+P | Choose the Division project |
 | Ctrl+A | Before a run, switch between applying changes and previewing without running commands |
+| Ctrl+R | Turn remote control on or off |
 | PgUp / PgDn | Scroll the output |
 | Ctrl+L | Clear the output |
 | y / n | Run or skip a command the agents want to run |
 | Ctrl+C | Quit |
 
 `-p` and `-C` work as with `orchestra division run`.
+
+#### Remote control
+
+Press Ctrl+R in the TUI (or start it with `orchestra orchestra --remote-control`) to control it from a phone or another PC. Orchestra shows a URL; open it in any browser to see the plan and output as they happen, send requests, and allow or refuse the commands the agents want to run. Requests sent from the page run on this PC, in this folder, exactly as if you had typed them.
+
+The connection goes through the Division API (`/api/remote-control`), so it works from anywhere without opening a port. Anyone with the URL can run requests in the folder, so do not share it. Press Ctrl+R again, or quit Orchestra, to turn remote control off; the URL then stops working.
 
 ## Build from source
 

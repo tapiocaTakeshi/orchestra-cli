@@ -9,6 +9,7 @@ pub mod apply;
 pub mod auth;
 pub mod orchestrate;
 pub mod projects;
+pub mod remote;
 mod roles;
 mod workflow;
 pub mod workspace;
