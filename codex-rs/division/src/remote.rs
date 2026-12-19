@@ -124,15 +124,40 @@ pub struct RemoteClient {
 struct Created {
     id: String,
     url: String,
+    /// The URL as QR code rows of '1' (dark) and '0', without the quiet zone.
+    #[serde(default)]
+    qr: Vec<String>,
+}
+
+/// What registering returns: the pairing URL and its QR code.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pairing {
+    pub url: String,
+    /// Rows of dark (`true`) and light modules, without the quiet zone; empty if the server sent none.
+    pub qr: Vec<Vec<bool>>,
+}
+
+fn parse_qr(rows: &[String]) -> Vec<Vec<bool>> {
+    let size = rows.len();
+    let square = size >= 21
+        && rows
+            .iter()
+            .all(|row| row.len() == size && row.bytes().all(|b| b == b'0' || b == b'1'));
+    if !square {
+        return Vec::new();
+    }
+    rows.iter()
+        .map(|row| row.bytes().map(|b| b == b'1').collect())
+        .collect()
 }
 
 impl RemoteClient {
-    /// Registers a session; returns the client and the pairing URL.
+    /// Registers a session; returns the client and the pairing URL with its QR code.
     pub fn register(
         api_base_url: &str,
         tokens: TokenSource,
         info: &RemoteSessionInfo,
-    ) -> Result<(Self, String), DivisionRunError> {
+    ) -> Result<(Self, Pairing), DivisionRunError> {
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(POLL_TIMEOUT)
@@ -150,7 +175,11 @@ impl RemoteClient {
             session_url: format!("{base}/{}", created.id),
             tokens,
         };
-        Ok((me, created.url))
+        let pairing = Pairing {
+            qr: parse_qr(&created.qr),
+            url: created.url,
+        };
+        Ok((me, pairing))
     }
 
     fn token(&self) -> Result<String, DivisionRunError> {
@@ -205,6 +234,8 @@ impl RemoteClient {
 /// [`RemoteLink::try_command`]. Dropping it stops both threads and closes the session.
 pub struct RemoteLink {
     pub url: String,
+    /// The URL as a QR code (see [`Pairing::qr`]).
+    pub qr: Vec<Vec<bool>>,
     client: RemoteClient,
     events: Option<Sender<RemoteEvent>>,
     commands: Receiver<RemoteCommand>,
@@ -217,7 +248,7 @@ impl RemoteLink {
         tokens: TokenSource,
         info: &RemoteSessionInfo,
     ) -> Result<Self, DivisionRunError> {
-        let (client, url) = RemoteClient::register(api_base_url, tokens, info)?;
+        let (client, pairing) = RemoteClient::register(api_base_url, tokens, info)?;
         let stop = Arc::new(AtomicBool::new(false));
         let (events_tx, events_rx) = mpsc::channel();
         let (commands_tx, commands_rx) = mpsc::channel();
@@ -231,7 +262,8 @@ impl RemoteLink {
         std::thread::spawn(move || poll_commands(&poller, &commands_tx, &poller_stop));
 
         Ok(Self {
-            url,
+            url: pairing.url,
+            qr: pairing.qr,
             client,
             events: Some(events_tx),
             commands: commands_rx,
@@ -388,6 +420,19 @@ mod tests {
             serde_json::to_value(RemoteEvent::Clear {}).unwrap(),
             serde_json::json!({ "type": "clear", "data": {} })
         );
+    }
+
+    #[test]
+    fn qr_rows_must_be_a_square_of_bits() {
+        let row = "1".repeat(21);
+        let good: Vec<String> = (0..21).map(|_| row.clone()).collect();
+        assert_eq!(parse_qr(&good).len(), 21);
+        assert!(parse_qr(&good)[0][0]);
+        assert_eq!(parse_qr(&good[..20]), Vec::<Vec<bool>>::new());
+        let mut bad = good;
+        bad[3] = "2".repeat(21);
+        assert_eq!(parse_qr(&bad), Vec::<Vec<bool>>::new());
+        assert_eq!(parse_qr(&[]), Vec::<Vec<bool>>::new());
     }
 
     #[test]
