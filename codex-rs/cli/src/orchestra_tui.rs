@@ -315,6 +315,8 @@ enum Mode {
         projects: Vec<DivisionProject>,
         state: ListState,
     },
+    /// The remote control URL and its QR code, to scan with a phone.
+    RemotePairing,
 }
 
 struct App {
@@ -698,6 +700,20 @@ impl App {
                 }
                 _ => {}
             },
+            Mode::RemotePairing => match key.code {
+                KeyCode::Char('x') | KeyCode::Char('X') => {
+                    self.mode = Mode::Input;
+                    self.toggle_remote();
+                }
+                KeyCode::Char('c') | KeyCode::Char('C') => {
+                    if let Some(remote) = &self.remote {
+                        copy_to_clipboard(&remote.url);
+                        self.status = "URL をクリップボードにコピーしました".to_string();
+                    }
+                }
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => self.mode = Mode::Input,
+                _ => {}
+            },
             Mode::Input => self.on_input_key(key, ctrl),
         }
     }
@@ -733,6 +749,7 @@ impl App {
                 self.scroll_from_bottom = 0;
                 self.mirror(RemoteEvent::Clear {});
             }
+            KeyCode::Char('r') if ctrl && self.remote.is_some() => self.mode = Mode::RemotePairing,
             KeyCode::Char('r') if ctrl => self.toggle_remote(),
             KeyCode::Char(c) if !ctrl => self.input.push(c),
             _ => {}
@@ -770,6 +787,7 @@ impl App {
         match RemoteLink::start(&self.endpoints.api_base_url, tokens, &info) {
             Ok(link) => {
                 let url = link.url.clone();
+                copy_to_clipboard(&url);
                 // The page starts empty: send what is on screen now.
                 for (kind, text) in &self.log {
                     link.send(RemoteEvent::Line {
@@ -783,14 +801,16 @@ impl App {
                 self.push(LineKind::Heading, "リモート操作: オン");
                 self.push(
                     LineKind::Info,
-                    "次の URL をスマートフォンや別の PC で開くと、この画面を見ながら依頼を送れます。",
+                    "QR コードをスマートフォンで読み取るか、次の URL を開くと、この画面を見ながら依頼を送れます（URL はクリップボードにコピー済み。Ctrl+R で QR コードをもう一度表示）。",
                 );
                 self.push(LineKind::Command, url);
                 self.push(
                     LineKind::Info,
-                    "URL を知っている人はこのフォルダで依頼を実行できます。共有しないでください。Ctrl+R でオフにします。",
+                    "URL を知っている人はこのフォルダで依頼を実行できます。共有しないでください。オフにするには Ctrl+R → x。",
                 );
                 self.status = "リモート操作: オン".to_string();
+                // A long URL wraps in the output pane and is hard to copy; the QR code is not.
+                self.mode = Mode::RemotePairing;
             }
             Err(err) => {
                 self.push(
@@ -817,6 +837,10 @@ impl App {
     fn on_remote_command(&mut self, command: RemoteCommand) {
         match command {
             RemoteCommand::Request(prompt) => {
+                if matches!(self.mode, Mode::RemotePairing) {
+                    // The phone is connected: the pairing popup has done its job.
+                    self.mode = Mode::Input;
+                }
                 if self.running.is_some() || !matches!(self.mode, Mode::Input) {
                     self.push(
                         LineKind::Error,
@@ -952,6 +976,13 @@ impl App {
         match &mut self.mode {
             Mode::Approve { command, .. } => draw_approval(frame, command),
             Mode::PickProject { projects, state } => draw_picker(frame, projects, state),
+            Mode::RemotePairing => {
+                if let Some(remote) = &self.remote {
+                    draw_pairing(frame, &remote.qr, &remote.url);
+                } else {
+                    self.mode = Mode::Input;
+                }
+            }
             Mode::Input => {}
         }
     }
@@ -1059,7 +1090,7 @@ impl App {
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
-        let keys = " Enter 実行 · Ctrl+P プロジェクト · Ctrl+A 適用切替 · Ctrl+R リモート · PgUp/PgDn スクロール · Ctrl+L 消去 · Ctrl+C 終了";
+        let keys = " Enter 実行 · Ctrl+P プロジェクト · Ctrl+A 適用切替 · Ctrl+R リモート（QR） · PgUp/PgDn スクロール · Ctrl+L 消去 · Ctrl+C 終了";
         let line = Line::from(vec![
             Span::styled(
                 format!(" {} ", self.status),
@@ -1069,6 +1100,86 @@ impl App {
         ]);
         frame.render_widget(Paragraph::new(line), area);
     }
+}
+
+/// Asks the terminal to put `text` on the clipboard (OSC 52). Windows Terminal, iTerm2 and most
+/// modern terminals honor it; others ignore it, and the URL is still on screen.
+fn copy_to_clipboard(text: &str) {
+    use base64::Engine;
+    use std::io::Write;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut stdout = io::stdout();
+    let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");
+    let _ = stdout.flush();
+}
+
+/// Draws a QR code with half blocks: each text row shows two module rows, light modules white
+/// and dark ones black, inside the quiet zone the code needs to scan.
+fn qr_lines(qr: &[Vec<bool>]) -> Vec<Line<'static>> {
+    const QUIET: usize = 2;
+    let size = qr.len();
+    let total = size + 2 * QUIET;
+    let dark = |x: usize, y: usize| -> bool {
+        x >= QUIET
+            && y >= QUIET
+            && x < size + QUIET
+            && y < size + QUIET
+            && qr[y - QUIET].get(x - QUIET).copied().unwrap_or(false)
+    };
+    let color = |is_dark: bool| if is_dark { Color::Black } else { Color::White };
+    (0..total)
+        .step_by(2)
+        .map(|y| {
+            let spans: Vec<Span<'static>> = (0..total)
+                .map(|x| {
+                    let top = dark(x, y);
+                    let bottom = y + 1 < total && dark(x, y + 1);
+                    Span::styled("▀", Style::default().fg(color(top)).bg(color(bottom)))
+                })
+                .collect();
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn draw_pairing(frame: &mut Frame, qr: &[Vec<bool>], url: &str) {
+    let mut lines = Vec::new();
+    let qr_rows = qr_lines(qr);
+    let qr_width = qr_rows.first().map_or(0, Line::width);
+    let area = frame.area();
+    let fits = !qr_rows.is_empty()
+        && qr_width + 4 <= area.width as usize
+        && qr_rows.len() + 6 <= area.height as usize;
+    if fits {
+        lines.extend(qr_rows);
+    } else if !qr.is_empty() {
+        lines.push(Line::from("ウィンドウを大きくすると QR コードが表示されます。").dark_gray());
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(url.to_string()).cyan());
+    lines.push(Line::from(vec![
+        "Esc".bold(),
+        " 閉じる  ".into(),
+        "c".bold(),
+        " URL をコピー  ".into(),
+        "x".bold().red(),
+        " リモート操作をオフ".into(),
+    ]));
+    let width = (qr_width.max(60) + 4).min(area.width as usize) as u16;
+    let height =
+        (lines.len() + 2 + url.len() / width.max(1) as usize).min(area.height as usize) as u16;
+    let popup = centered(area, width, height);
+    frame.render_widget(Clear, popup);
+    let paragraph = Paragraph::new(lines)
+        .alignment(ratatui::layout::Alignment::Center)
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" リモート操作 — スマートフォンのカメラで読み取り ")
+                .border_style(Style::default().fg(Color::Magenta)),
+        );
+    frame.render_widget(paragraph, popup);
 }
 
 /// The name the control page shows for this CLI: the computer and the folder.
@@ -1281,6 +1392,33 @@ mod tests {
             texts(&app),
             vec!["リモートでコマンドを許可しました: npm test"]
         );
+    }
+
+    #[test]
+    fn a_remote_request_closes_the_pairing_popup() {
+        let mut app = app();
+        let (_tx, rx) = mpsc::channel();
+        app.running = Some(rx);
+        app.mode = Mode::RemotePairing;
+        app.on_remote_command(RemoteCommand::Request("build it".to_string()));
+        assert!(matches!(app.mode, Mode::Input));
+    }
+
+    #[test]
+    fn qr_codes_draw_two_rows_per_line_inside_a_quiet_zone() {
+        let qr: Vec<Vec<bool>> = (0..21)
+            .map(|y| (0..21).map(|x| (x + y) % 2 == 0).collect())
+            .collect();
+        let lines = qr_lines(&qr);
+        // 21 modules + 2×2 quiet zone = 25 rows → 13 lines, 25 columns.
+        assert_eq!(lines.len(), 13);
+        assert!(lines.iter().all(|line| line.width() == 25));
+        let first = &lines[0].spans[0];
+        assert_eq!(first.style.fg, Some(Color::White));
+        assert_eq!(first.style.bg, Some(Color::White));
+        let inside = &lines[1].spans[2];
+        assert_eq!(inside.style.fg, Some(Color::Black));
+        assert_eq!(inside.style.bg, Some(Color::White));
     }
 
     #[test]
