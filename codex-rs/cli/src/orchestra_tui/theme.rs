@@ -14,18 +14,24 @@ use ratatui::text::Span;
 use ratatui::widgets::Block;
 use ratatui::widgets::BorderType;
 
-/// An orchestra's seating seen from above: two arcs around the podium.
-const LOGO: [&str; 5] = [
-    "⠀⠀⠀⠀⠀⣀⣠⣤⣤⣤⣄⣀⠀⠀⠀⠀⠀",
-    "⠀⠀⢀⣴⡿⠛⠉⢉⣉⡉⠉⠛⢿⣦⡀⠀⠀",
-    "⠀⢠⡿⠋⢀⣴⠿⠛⠛⠛⠿⣦⡀⠙⢿⡄⠀",
-    "⠀⣿⠃⢠⣿⠃⠀⣠⣤⣄⠀⠘⣿⡄⠘⣿⠀",
-    "⠘⠛⠀⠘⠃⠀⠐⣿⣿⣿⠂⠀⠘⠃⠀⠛⠃",
+/// The Orchestra logo, a ring closed by an arrow, in braille dots.
+const LOGO: [&str; 11] = [
+    "⠀⠀⠀⠀⠀⣀⡤⠀⣀⣙⡛⠻⢷⣶⣦⣄⡀⠀⠀⠀⠀⠀",
+    "⠀⠀⠀⠀⢊⣥⣶⣾⣿⣿⡿⠃⠼⢯⣟⡛⠿⣶⣄⠀⠀⠀",
+    "⠀⠀⣠⣾⣿⣿⠟⠋⠉⠉⠀⠀⠀⠀⠈⠙⢷⣦⡙⢧⡀⠀",
+    "⠀⣼⣿⣿⡿⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠹⣿⡌⢧⠀",
+    "⢸⡿⣿⣿⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢻⣿⡜⡆",
+    "⣿⢁⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⣿⣇⠃",
+    "⢹⠈⣿⣿⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣾⣿⠏⡀",
+    "⠈⡆⢻⣿⣷⡄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣼⡿⢋⣴⠁",
+    "⠀⠈⢆⠻⣿⣿⣶⣄⡀⠀⠀⠀⠀⠀⠀⠔⢚⣡⣴⡿⠃⠀",
+    "⠀⠀⠀⠑⢌⡻⣿⣿⣿⣿⣶⣶⣶⣶⣶⣿⣿⡿⠋⠀⠀⠀",
+    "⠀⠀⠀⠀⠀⠈⠙⠻⠿⢿⣿⣿⡿⠿⠟⠛⠁⠀⠀⠀⠀⠀",
 ];
-const LOGO_WIDTH: usize = 17;
+const LOGO_WIDTH: usize = 22;
 const HERO_MAX_WIDTH: usize = 78;
 /// Below this the logo is dropped so the text keeps its room.
-const HERO_LOGO_MIN_WIDTH: usize = 58;
+const HERO_LOGO_MIN_WIDTH: usize = 62;
 const HERO_MENU: [(&str, &str); 4] = [
     ("モデルを選ぶ", "Ctrl+O"),
     ("プロジェクトを選ぶ", "Ctrl+P"),
@@ -90,7 +96,7 @@ impl Theme {
             dim: color(96, 96, 96, Color::DarkGray),
             border: color(50, 50, 55, Color::DarkGray),
             border_active: color(80, 80, 88, Color::Gray),
-            brand: color(229, 72, 77, Color::Red),
+            brand: color(220, 20, 40, Color::Red),
             model: color(26, 188, 156, Color::Cyan),
             heading: color(122, 162, 247, Color::Blue),
             running: color(187, 154, 247, Color::Magenta),
@@ -201,6 +207,13 @@ pub(super) fn hero_lines(theme: &Theme, width: usize, folder: &str) -> Vec<Line<
         ])
     }));
 
+    if show_logo {
+        // Center the text beside the taller logo.
+        let missing = LOGO.len().saturating_sub(rows.len());
+        rows.splice(0..0, vec![Line::default(); missing / 2]);
+        rows.resize(rows.len().max(LOGO.len()), Line::default());
+    }
+
     let border = Style::default().fg(theme.border);
     let margin = " ".repeat((width - box_width) / 2);
     let edge = |left: &str, right: &str| {
@@ -219,10 +232,11 @@ pub(super) fn hero_lines(theme: &Theme, width: usize, folder: &str) -> Vec<Line<
         let pad = content.saturating_sub(row.width());
         let mut spans = vec![Span::styled(format!("{margin}│  "), border)];
         if show_logo {
-            // One row down, so the five logo rows sit centered beside the text.
-            let art = index.checked_sub(1).and_then(|row| LOGO.get(row));
-            let art = art.map_or_else(|| " ".repeat(LOGO_WIDTH), ToString::to_string);
-            spans.push(Span::styled(art, Style::default().fg(theme.brand)));
+            let art = LOGO.get(index).copied().unwrap_or_default();
+            spans.push(Span::styled(
+                format!("{art:LOGO_WIDTH$}"),
+                Style::default().fg(theme.brand),
+            ));
             spans.push(Span::raw("   "));
         }
         spans.extend(row.spans.into_iter().map(|span| {
