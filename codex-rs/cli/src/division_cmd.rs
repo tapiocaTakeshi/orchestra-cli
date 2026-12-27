@@ -1,4 +1,4 @@
-//! `orchestra division`: Division projects and running a request as a Division Project.
+//! `orchestra division`: Division projects and models, and running a request with them.
 
 use std::io::IsTerminal;
 use std::io::Read;
@@ -9,6 +9,7 @@ use clap::Args;
 use clap::Parser;
 use codex_division::apply::ApplyOutcome;
 use codex_division::auth::DivisionAuthEndpoints;
+use codex_division::models::DivisionModel;
 use codex_division::orchestrate::CommandPolicy;
 use codex_division::orchestrate::RunEvent;
 use codex_division::orchestrate::RunObserver;
@@ -35,7 +36,10 @@ enum DivisionSubcommand {
         project: String,
     },
 
-    /// Run a request as a Division Project in the current folder.
+    /// List the models that can run a request on their own.
+    Models,
+
+    /// Run a request as a Division Project, or with one model, in the current folder.
     Run(DivisionRunArgs),
 }
 
@@ -47,6 +51,10 @@ struct DivisionRunArgs {
     /// Project ID or name. Defaults to the one chosen with `orchestra division use`.
     #[arg(long, short = 'p')]
     project: Option<String>,
+
+    /// Run with this model alone instead of a project (ID or name).
+    #[arg(long, short = 'm', conflicts_with = "project")]
+    model: Option<String>,
 
     /// The folder the agents read and change. Defaults to the current folder.
     #[arg(long = "cd", short = 'C', value_name = "DIR")]
@@ -91,6 +99,52 @@ fn list_projects(endpoints: &DivisionAuthEndpoints, token: &str) -> Vec<Division
     match codex_division::projects::list_projects_blocking(&endpoints.api_base_url, token) {
         Ok(projects) => projects,
         Err(err) => exit_with(format!("Could not list your Division projects: {err}")),
+    }
+}
+
+fn list_models(endpoints: &DivisionAuthEndpoints, token: &str) -> Vec<DivisionModel> {
+    match codex_division::models::list_models_blocking(&endpoints.api_base_url, token) {
+        Ok(models) => models,
+        Err(err) => exit_with(format!("Could not list the Division models: {err}")),
+    }
+}
+
+/// The project named by `--project`, the chosen one, or the most recent one.
+fn project_for_run(
+    query: Option<&str>,
+    codex_home: &std::path::Path,
+    endpoints: &DivisionAuthEndpoints,
+    token: &str,
+) -> SelectedProject {
+    match query {
+        Some(query) => {
+            let projects = list_projects(endpoints, token);
+            let project = find_or_exit(&projects, query);
+            SelectedProject {
+                id: project.id.clone(),
+                name: project.display_name().to_string(),
+            }
+        }
+        None => match codex_division::projects::load_selected_project(codex_home) {
+            Ok(Some(project)) => project,
+            Ok(None) => {
+                let projects = list_projects(endpoints, token);
+                let Some(latest) = projects.first() else {
+                    exit_with(format!(
+                        "Your Division account has no projects. Create one on {}.",
+                        endpoints.website_url
+                    ));
+                };
+                eprintln!(
+                    "No project chosen; using your most recent one. Choose with `orchestra division use`."
+                );
+                SelectedProject {
+                    id: latest.id.clone(),
+                    name: latest.display_name().to_string(),
+                }
+            }
+            Err(err) => exit_with(format!("Could not read the chosen project: {err}")),
+        },
     }
 }
 
@@ -154,7 +208,18 @@ fn run_blocking(cli: DivisionCli) -> i32 {
             {
                 exit_with(format!("Could not save the project: {err}"));
             }
+            // The TUI would otherwise keep opening with the single model chosen there.
+            if let Err(err) = codex_division::models::save_selected_model(&codex_home, None) {
+                exit_with(format!("Could not clear the chosen model: {err}"));
+            }
             println!("Division project: {} ({})", selected.name, selected.id);
+            0
+        }
+        DivisionSubcommand::Models => {
+            let token = bearer_token(&codex_home, &endpoints);
+            for model in list_models(&endpoints, &token) {
+                println!("{}  {} ({})", model.id, model.name, model.provider);
+            }
             0
         }
         DivisionSubcommand::Run(args) => run_project(args, &codex_home, &endpoints),
@@ -196,36 +261,19 @@ fn run_project(
         .unwrap_or_else(|err| exit_with(format!("Cannot open {}: {err}", workspace.display())));
     let token = bearer_token(codex_home, endpoints);
 
-    let project = match args.project {
-        Some(query) => {
-            let projects = list_projects(endpoints, &token);
-            let project = find_or_exit(&projects, &query);
-            SelectedProject {
-                id: project.id.clone(),
-                name: project.display_name().to_string(),
-            }
-        }
-        None => match codex_division::projects::load_selected_project(codex_home) {
-            Ok(Some(project)) => project,
-            Ok(None) => {
-                let projects = list_projects(endpoints, &token);
-                let Some(latest) = projects.first() else {
-                    exit_with(format!(
-                        "Your Division account has no projects. Create one on {}.",
-                        endpoints.website_url
-                    ));
-                };
-                eprintln!(
-                    "No project chosen; using your most recent one. Choose with `orchestra division use`."
-                );
-                SelectedProject {
-                    id: latest.id.clone(),
-                    name: latest.display_name().to_string(),
-                }
-            }
-            Err(err) => exit_with(format!("Could not read the chosen project: {err}")),
-        },
-    };
+    let model = args.model.map(|query| {
+        let models = list_models(endpoints, &token);
+        codex_division::models::find_model(&models, &query)
+            .cloned()
+            .unwrap_or_else(|| {
+                exit_with(format!(
+                    "No Division model matches \"{query}\". Run `orchestra division models` to see them."
+                ))
+            })
+    });
+    let project = model
+        .is_none()
+        .then(|| project_for_run(args.project.as_deref(), codex_home, endpoints, &token));
 
     let interactive = std::io::stdin().is_terminal();
     let commands = if args.no_commands {
@@ -237,23 +285,31 @@ fn run_project(
     } else {
         CommandPolicy::Skip
     };
-    eprintln!(
-        "Division project: {} ({})\nFolder: {}",
-        project.name,
-        project.id,
-        workspace.display()
-    );
+    match (&model, &project) {
+        (Some(model), _) => eprintln!("Model: {} ({})", model.name, model.id),
+        (None, Some(project)) => {
+            eprintln!("Division project: {} ({})", project.name, project.id);
+        }
+        (None, None) => {}
+    }
+    eprintln!("Folder: {}", workspace.display());
     let options = RunOptions {
         api_base_url: endpoints.api_base_url.clone(),
         token,
-        project_id: project.id,
+        project_id: project.map(|project| project.id).unwrap_or_default(),
         workspace,
         input: prompt,
         apply_changes: !args.no_apply,
         commands,
     };
     let mut printer = Printer::default();
-    match codex_division::orchestrate::run_blocking(&options, &mut printer) {
+    let result = match &model {
+        Some(model) => {
+            codex_division::models::run_model_blocking(&options, model, &[], &mut printer)
+        }
+        None => codex_division::orchestrate::run_blocking(&options, &mut printer),
+    };
+    match result {
         Ok(summary) => {
             println!();
             if !summary.succeeded() {
@@ -271,7 +327,7 @@ fn run_project(
         }
         Err(err) => {
             println!();
-            eprintln!("The Division Project run failed: {err}");
+            eprintln!("The run failed: {err}");
             1
         }
     }

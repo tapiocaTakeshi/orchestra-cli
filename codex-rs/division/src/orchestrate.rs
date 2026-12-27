@@ -223,6 +223,8 @@ pub struct RunSummary {
     pub applied: Vec<ApplyResult>,
     pub commands: Vec<CommandResult>,
     pub review: String,
+    /// The answer of a single-model run, with its command results.
+    pub answer: String,
 }
 
 impl RunSummary {
@@ -526,7 +528,7 @@ pub(crate) fn task_input(request: &str, task: &DivisionTask, existing_files: &[S
     lines.join("\n")
 }
 
-fn render_command_results(results: &[CommandResult]) -> String {
+pub(crate) fn render_command_results(results: &[CommandResult]) -> String {
     results
         .iter()
         .map(|r| {
@@ -720,9 +722,9 @@ pub(crate) fn read_execute_response(
     ))
 }
 
-struct Api<'a> {
-    client: reqwest::blocking::Client,
-    options: &'a RunOptions,
+pub(crate) struct Api<'a> {
+    pub client: reqwest::blocking::Client,
+    pub options: &'a RunOptions,
 }
 
 impl Api<'_> {
@@ -777,12 +779,38 @@ impl Api<'_> {
         if !step_system_prompt.trim().is_empty() {
             body["stepSystemPrompt"] = step_system_prompt.trim().into();
         }
+        self.stream("/api/tasks/execute", &body, on_text)
+    }
+
+    /// Asks one model directly, without a project.
+    pub(crate) fn generate(
+        &self,
+        model_id: &str,
+        input: &str,
+        system_prompt: &str,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<String, DivisionRunError> {
+        let body = serde_json::json!({
+            // Division resolves a model ID to its provider.
+            "provider": model_id,
+            "input": input,
+            "systemPrompt": system_prompt,
+        });
+        self.stream("/api/generate/stream", &body, on_text)
+    }
+
+    fn stream(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<String, DivisionRunError> {
         let response = self
             .client
-            .post(self.url("/api/tasks/execute"))
+            .post(self.url(path))
             .bearer_auth(&self.options.token)
             .header("Accept", "text/event-stream, application/json")
-            .json(&body)
+            .json(body)
             .send()?;
         let response = error_for_response(response)?;
         let content_type = response
@@ -877,7 +905,7 @@ pub fn run_command(command: &str, cwd: &Path) -> CommandResult {
 
 /// Apply only a fully parsed answer. The summary also retains any skipped edits
 /// so the reviewer can distinguish the proposal from the actual files.
-fn handle_coder_output(
+pub(crate) fn handle_coder_output(
     output: &str,
     options: &RunOptions,
     summary: &mut RunSummary,
@@ -911,6 +939,37 @@ fn refreshed_workspace(root: &Path, applied: &[ApplyResult]) -> WorkspaceContext
         .filter_map(|r| crate::apply::resolve_in_workspace(root, &r.path))
         .collect();
     collect_with_priority(root, &changed)
+}
+
+/// Runs the commands the answers proposed and returns how many were left unrun.
+/// Commands can change files too, so none run on a preview or a partial result.
+pub(crate) fn run_commands(
+    commands: Vec<String>,
+    all_steps_ok: bool,
+    options: &RunOptions,
+    summary: &mut RunSummary,
+    observer: &mut dyn RunObserver,
+) -> usize {
+    let mut skipped = 0;
+    for command in commands {
+        let run = options.apply_changes
+            && all_steps_ok
+            && match options.commands {
+                CommandPolicy::Run => true,
+                CommandPolicy::Ask => observer.approve_command(&command),
+                CommandPolicy::Skip => false,
+            };
+        if !run {
+            skipped += 1;
+            observer.event(RunEvent::CommandSkipped(command));
+            continue;
+        }
+        observer.event(RunEvent::CommandStarted(command.clone()));
+        let result = run_command(&command, &options.workspace);
+        observer.event(RunEvent::CommandFinished(result.clone()));
+        summary.commands.push(result);
+    }
+    skipped
 }
 
 /// Runs the request as a Division Project. Blocking.
@@ -1039,26 +1098,8 @@ pub fn run_blocking(
         observer.event(RunEvent::StepFinished { number, error });
     }
 
-    // Commands can change files too. Never run them on a preview or a partial plan.
-    let mut skipped_commands = 0;
-    for command in commands {
-        let run = options.apply_changes
-            && failed.is_empty()
-            && match options.commands {
-                CommandPolicy::Run => true,
-                CommandPolicy::Ask => observer.approve_command(&command),
-                CommandPolicy::Skip => false,
-            };
-        if !run {
-            skipped_commands += 1;
-            observer.event(RunEvent::CommandSkipped(command));
-            continue;
-        }
-        observer.event(RunEvent::CommandStarted(command.clone()));
-        let result = run_command(&command, &options.workspace);
-        observer.event(RunEvent::CommandFinished(result.clone()));
-        summary.commands.push(result);
-    }
+    let skipped_commands =
+        run_commands(commands, failed.is_empty(), options, &mut summary, observer);
 
     // Commands such as formatters may change what the reviewer should see.
     if !summary.commands.is_empty() {
