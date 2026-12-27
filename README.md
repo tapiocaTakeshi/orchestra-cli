@@ -19,7 +19,7 @@ The workflow publishes with npm trusted publishing, so it needs no npm token. In
 
 ## Quick start
 
-From your project directory, run `orchestra`. When you are signed in to Division, it opens the Orchestra TUI, which runs your requests as a Division Project (see [Orchestra TUI](#orchestra-tui)). Run `orchestra chat` for an interactive session with a single agent; `orchestra "<prompt>"` also starts one.
+From your project directory, run `orchestra`. When you are signed in to Division, it opens the Orchestra TUI, which runs your requests as a Division Project or with a single model (see [Orchestra TUI](#orchestra-tui)). Run `orchestra chat` for an interactive session with a single agent; `orchestra "<prompt>"` also starts one.
 
 ## Sign in with Division
 
@@ -52,32 +52,38 @@ Use `orchestra --help` to see the available commands. The CLI inherits the Codex
 orchestra division projects               # list your Division projects
 orchestra division use "main project"     # choose the project to run as (name or ID)
 orchestra division run "Add a login page" # run in the current folder
+orchestra division models                 # list the models that can run on their own
+orchestra division run -m grok-4.7 "Fix the typo in README.md"
 ```
 
 - The CLI sends a file list and up to 400 text files (180,000 bytes total) to Division. It skips `node_modules`, `.git`, build folders, `.codex`, `division_auth.json` and environment files such as `.env.local` and `prod.env`. Other files may contain secrets. Check the folder before running.
 - Each role receives previous results and a workspace snapshot. After a coder edits files, the CLI refreshes the snapshot and gives changed files priority within the limits.
 - The CLI applies code from complete ` ```lang:path ` blocks and SEARCH/REPLACE edits. Use `--no-apply` to preview code and commands. Preview still calls Division, but never writes proposed files or runs commands. It cannot be combined with `--run-commands`.
 - Commands the roles write are run in the folder only after you confirm each one. Use `--run-commands` to run them without asking, or `--no-commands` to never run them. Without a terminal, commands are not run unless you pass `--run-commands`.
+- `-m` runs the request with one model instead of a project: a single answer, without the leader, the roles or the final review. Files and commands are handled the same way.
 - `-p` picks a project for one run, and `-C` runs in another folder. The request can also come from stdin.
 
 The CLI runs steps sequentially. If a step fails, the CLI skips dependent steps and queued commands. Independent steps and the final review can still run. Changes already applied remain on disk. A failed step, unapplied edit or failed command makes `orchestra division run` exit with status 1.
 
 ### Orchestra TUI
 
-`orchestra` (or `orchestra orchestra`) opens a full-screen TUI for the same runs. Plain `orchestra` opens it only when you are signed in to Division; otherwise it starts the chat session. Type a request and press Enter: the plan and each step's status appear on the left, and the agents' output, file changes and commands on the right. You can send one request after another in the same session.
+`orchestra` (or `orchestra orchestra`) opens a full-screen TUI for the same runs, with a dark look modeled on Grok Build. Plain `orchestra` opens it only when you are signed in to Division; otherwise it starts the chat session. Type a request and press Enter: the agents' output, file changes and commands appear above the request box, with a project's plan and each step's status on the left. The bottom border of the request box shows the project or model that runs the request. You can send one request after another in the same session.
 
 | Key | Action |
 | --- | --- |
 | Enter | Run the request |
-| Ctrl+P | Choose the Division project |
+| Ctrl+O | Choose a single model (type to filter; `/model grok` does the same) |
+| Ctrl+P | Choose the Division project (or `/project`) |
 | Ctrl+A | Before a run, switch between applying changes and previewing without running commands |
 | Ctrl+R | Turn remote control on, or show its QR code again while it is on |
 | PgUp / PgDn | Scroll the output |
-| Ctrl+L | Clear the output |
+| Ctrl+L | Clear the output and the single model's conversation |
 | y / n | Run or skip a command the agents want to run |
 | Ctrl+C | Quit |
 
-`-p` and `-C` work as with `orchestra division run`.
+`-p`, `-m` and `-C` work as with `orchestra division run`.
+
+With a single model, each request is sent with the earlier requests and answers of the session, so you can follow up on them. The choice of model is saved in `$CODEX_HOME/division_model.json` and used the next time the TUI opens; choosing a project switches back. `orchestra division run` uses a single model only with `-m`.
 
 #### Remote control
 

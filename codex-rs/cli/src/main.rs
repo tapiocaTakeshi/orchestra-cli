@@ -11,12 +11,12 @@ use codex_arg0::arg0_dispatch_or_else;
 use codex_cli::DivisionCli;
 use codex_cli::OrchestraTuiArgs;
 use codex_cli::cloud_config;
+use codex_cli::login_with_division;
 use codex_cli::read_api_key_from_stdin;
 use codex_cli::run_division_command;
 use codex_cli::run_login_print_token;
 use codex_cli::run_login_status;
 use codex_cli::run_login_with_api_key;
-use codex_cli::login_with_division;
 use codex_cli::run_login_with_division;
 use codex_cli::run_logout;
 use codex_cli::run_orchestra_tui;
@@ -171,7 +171,7 @@ enum Subcommand {
     /// Run requests as a Division Project and manage your Division projects.
     Division(DivisionCli),
 
-    /// Open the Orchestra TUI: run requests as a Division Project in this folder.
+    /// Open the Orchestra TUI: run requests as a Division Project or with one model in this folder.
     /// This is also what `orchestra` opens with no arguments when signed in to Division.
     Orchestra(OrchestraTuiArgs),
 
@@ -1170,6 +1170,7 @@ async fn dispatch_cli(
         if subcommand.is_none() {
             run_orchestra_tui(OrchestraTuiArgs {
                 project: None,
+                model: None,
                 cwd: interactive.cwd.clone(),
                 remote_control: false,
             })
@@ -1179,6 +1180,7 @@ async fn dispatch_cli(
     if subcommand.is_none() && opens_orchestra_tui(&interactive, root_remote.as_deref()) {
         run_orchestra_tui(OrchestraTuiArgs {
             project: None,
+            model: None,
             cwd: interactive.cwd.clone(),
             remote_control: false,
         })

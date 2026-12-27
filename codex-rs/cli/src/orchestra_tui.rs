@@ -1,13 +1,16 @@
-//! `orchestra orchestra`: a full-screen TUI that runs requests as a Division Project.
+//! `orchestra orchestra`: a full-screen TUI that runs requests as a Division Project or
+//! with a single model.
 //!
-//! The screen shows the project's plan on the left, the agents' output on the right
-//! and a request box at the bottom. Each run happens on a worker thread; its
+//! The screen shows the conversation, a project's plan on its left and the request box
+//! at the bottom, whose border names the folder and what runs the request. Each run happens on a worker thread; its
 //! [`RunEvent`]s reach the UI through a channel, and command approvals come back
 //! through a reply channel.
 //!
 //! Ctrl+R (or `--remote-control`) turns on remote control through the Division relay
 //! ([`codex_division::remote`]): the screen is mirrored to a pairing URL, and requests and
 //! approvals sent from that page run here as if they had been typed.
+
+mod theme;
 
 use std::io;
 use std::path::Path;
@@ -17,10 +20,13 @@ use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
+use std::time::Instant;
 
 use clap::Args;
 use codex_division::apply::ApplyOutcome;
 use codex_division::auth::DivisionAuthEndpoints;
+use codex_division::models::DivisionModel;
+use codex_division::models::ModelTurn;
 use codex_division::orchestrate::CommandPolicy;
 use codex_division::orchestrate::RunEvent;
 use codex_division::orchestrate::RunObserver;
@@ -48,10 +54,10 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Constraint;
 use ratatui::layout::Layout;
+use ratatui::layout::Margin;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use ratatui::style::Modifier;
 use ratatui::style::Style;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
@@ -65,12 +71,22 @@ use ratatui::widgets::ListState;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Wrap;
 
-/// Open the Orchestra TUI: run requests as a Division Project in this folder.
+use theme::Theme;
+
+const MAX_INPUT_ROWS: usize = 6;
+const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
+
+/// Open the Orchestra TUI: run requests as a Division Project or with one model in this folder.
 #[derive(Debug, Args)]
 pub struct OrchestraTuiArgs {
     /// Project ID or name. Defaults to the one chosen with `orchestra division use`.
     #[arg(long, short = 'p')]
     pub project: Option<String>,
+
+    /// Run with this model alone instead of a project (ID or name, such as `grok-4.7`).
+    /// `orchestra division models` lists them.
+    #[arg(long, short = 'm', conflicts_with = "project")]
+    pub model: Option<String>,
 
     /// The folder the agents read and change. Defaults to the current folder.
     #[arg(long = "cd", short = 'C', value_name = "DIR")]
@@ -109,11 +125,17 @@ fn run_blocking(args: OrchestraTuiArgs) -> Result<(), String> {
     let workspace = std::fs::canonicalize(&workspace)
         .map_err(|err| format!("Cannot open {}: {err}", workspace.display()))?;
 
-    // Sign-in and project are resolved before the screen opens, so errors print normally.
+    // Sign-in and what runs the requests are resolved before the screen opens, so errors print normally.
     let token = bearer_token(&codex_home, &endpoints)?;
-    let project = resolve_project(&codex_home, &endpoints, &token, args.project.as_deref())?;
+    let target = resolve_target(
+        &codex_home,
+        &endpoints,
+        &token,
+        args.project.as_deref(),
+        args.model.as_deref(),
+    )?;
 
-    let mut app = App::new(codex_home, endpoints, workspace, project);
+    let mut app = App::new(codex_home, endpoints, workspace, target);
     if args.remote_control {
         app.toggle_remote();
     }
@@ -148,6 +170,78 @@ fn selected(project: &DivisionProject) -> SelectedProject {
     }
 }
 
+/// What runs a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    Project(SelectedProject),
+    Model(DivisionModel),
+}
+
+impl Target {
+    fn name(&self) -> &str {
+        match self {
+            Target::Project(project) => &project.name,
+            Target::Model(model) => &model.name,
+        }
+    }
+
+    fn detail(&self) -> &str {
+        match self {
+            Target::Project(_) => "Division Project",
+            Target::Model(model) => &model.provider,
+        }
+    }
+
+    /// Remembers the choice for the next start.
+    fn save(&self, codex_home: &Path) -> io::Result<()> {
+        match self {
+            Target::Project(project) => {
+                codex_division::projects::save_selected_project(codex_home, project)?;
+                codex_division::models::save_selected_model(codex_home, None)
+            }
+            Target::Model(model) => {
+                codex_division::models::save_selected_model(codex_home, Some(model))
+            }
+        }
+    }
+}
+
+fn list_models(
+    endpoints: &DivisionAuthEndpoints,
+    token: &str,
+) -> Result<Vec<DivisionModel>, String> {
+    codex_division::models::list_models_blocking(&endpoints.api_base_url, token)
+        .map_err(|err| format!("Could not list the Division models: {err}"))
+}
+
+fn resolve_target(
+    codex_home: &Path,
+    endpoints: &DivisionAuthEndpoints,
+    token: &str,
+    project: Option<&str>,
+    model: Option<&str>,
+) -> Result<Target, String> {
+    if let Some(query) = model {
+        let models = list_models(endpoints, token)?;
+        return codex_division::models::find_model(&models, query)
+            .cloned()
+            .map(Target::Model)
+            .ok_or_else(|| {
+                format!(
+                    "No Division model matches \"{query}\". Run `orchestra division models` to see them."
+                )
+            });
+    }
+    if project.is_none() {
+        match codex_division::models::load_selected_model(codex_home) {
+            Ok(Some(model)) => return Ok(Target::Model(model)),
+            Ok(None) => {}
+            Err(err) => return Err(format!("Could not read the chosen model: {err}")),
+        }
+    }
+    resolve_project(codex_home, endpoints, token, project).map(Target::Project)
+}
+
 fn resolve_project(
     codex_home: &Path,
     endpoints: &DivisionAuthEndpoints,
@@ -170,7 +264,7 @@ fn resolve_project(
             let projects = list_projects(endpoints, token)?;
             projects.first().map(selected).ok_or_else(|| {
                 format!(
-                    "Your Division account has no projects. Create one on {}.",
+                    "Your Division account has no projects. Create one on {}, or run with one model: `orchestra orchestra --model <ID>` (`orchestra division models` lists them).",
                     endpoints.website_url
                 )
             })
@@ -289,19 +383,68 @@ impl LineKind {
         }
     }
 
-    fn style(self) -> Style {
+    fn style(self, theme: &Theme) -> Style {
         match self {
-            LineKind::Text => Style::default(),
-            LineKind::Info => Style::default().fg(Color::DarkGray),
-            LineKind::Heading => Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            LineKind::Command => Style::default().fg(Color::Yellow),
-            LineKind::Error => Style::default().fg(Color::Red),
-            LineKind::User => Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
+            LineKind::Text => Style::default().fg(theme.text_soft),
+            LineKind::Info => Style::default().fg(theme.muted),
+            LineKind::Heading => Style::default().fg(theme.text).bold(),
+            LineKind::Command => Style::default().fg(theme.command),
+            LineKind::Error => Style::default().fg(theme.error),
+            LineKind::User => Style::default().fg(theme.text).bg(theme.bg_raised),
         }
+    }
+}
+
+/// A list of projects or models that typing narrows down.
+struct Picker {
+    title: &'static str,
+    rows: Vec<Target>,
+    filter: String,
+    state: ListState,
+}
+
+impl Picker {
+    fn new(title: &'static str, rows: Vec<Target>, current: &Target, filter: &str) -> Self {
+        let mut picker = Self {
+            title,
+            rows,
+            filter: filter.to_string(),
+            state: ListState::default(),
+        };
+        let selected = picker.matches().iter().position(|row| *row == current);
+        picker.state.select(Some(selected.unwrap_or(0)));
+        picker
+    }
+
+    /// Rows that contain every word of the filter in their name, ID or provider.
+    fn matches(&self) -> Vec<&Target> {
+        let filter = self.filter.to_lowercase();
+        self.rows
+            .iter()
+            .filter(|row| {
+                let id = match row {
+                    Target::Project(project) => &project.id,
+                    Target::Model(model) => &model.id,
+                };
+                let text = format!("{} {id} {}", row.name(), row.detail()).to_lowercase();
+                filter.split_whitespace().all(|word| text.contains(word))
+            })
+            .collect()
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        let last = self.matches().len().saturating_sub(1);
+        let next = self
+            .state
+            .selected()
+            .unwrap_or(0)
+            .saturating_add_signed(delta);
+        self.state.select(Some(next.min(last)));
+    }
+
+    fn chosen(&self) -> Option<Target> {
+        let index = self.state.selected()?;
+        self.matches().get(index).map(|row| (*row).clone())
     }
 }
 
@@ -311,10 +454,7 @@ enum Mode {
         command: String,
         reply: Sender<bool>,
     },
-    PickProject {
-        projects: Vec<DivisionProject>,
-        state: ListState,
-    },
+    Pick(Picker),
     /// The remote control URL and its QR code, to scan with a phone.
     RemotePairing,
 }
@@ -323,7 +463,11 @@ struct App {
     codex_home: PathBuf,
     endpoints: DivisionAuthEndpoints,
     workspace: PathBuf,
-    project: SelectedProject,
+    target: Target,
+    /// The conversation so far with single models, sent along with the next request.
+    history: Vec<ModelTurn>,
+    /// The request that is running and when it started.
+    current: Option<(String, Instant)>,
     apply_changes: bool,
     input: String,
     log: Vec<(LineKind, String)>,
@@ -347,13 +491,15 @@ impl App {
         codex_home: PathBuf,
         endpoints: DivisionAuthEndpoints,
         workspace: PathBuf,
-        project: SelectedProject,
+        target: Target,
     ) -> Self {
-        let mut app = Self {
+        Self {
             codex_home,
             endpoints,
             workspace,
-            project,
+            target,
+            history: Vec::new(),
+            current: None,
             apply_changes: true,
             input: String::new(),
             log: Vec::new(),
@@ -362,17 +508,11 @@ impl App {
             steps: Vec::new(),
             running: None,
             mode: Mode::Input,
-            status: "依頼を入力して Enter で実行".to_string(),
+            status: String::new(),
             should_quit: false,
             remote: None,
             remote_sent: None,
-        };
-        app.push(LineKind::Heading, "Orchestra — Division Project");
-        app.push(
-            LineKind::Info,
-            "依頼を入力すると、プロジェクトのリーダーがタスクに分け、各ロールが実行し、レビュアーが確認します。",
-        );
-        app
+        }
     }
 
     fn run(&mut self, terminal: &mut Term) -> io::Result<()> {
@@ -438,7 +578,18 @@ impl App {
 
     fn start_run(&mut self) {
         let prompt = self.input.trim().to_string();
-        self.start_run_with(prompt);
+        let (command, argument) = prompt.split_once(' ').unwrap_or((&prompt, ""));
+        match command {
+            "/model" => {
+                self.input.clear();
+                self.open_model_picker(argument.trim());
+            }
+            "/project" => {
+                self.input.clear();
+                self.open_project_picker(argument.trim());
+            }
+            _ => self.start_run_with(prompt),
+        }
     }
 
     fn start_run_with(&mut self, prompt: String) {
@@ -456,26 +607,42 @@ impl App {
             self.input.clear();
         }
         self.push(LineKind::Text, "");
-        self.push(LineKind::User, format!("› {prompt}"));
+        self.push(LineKind::User, format!("❯ {prompt}"));
         self.steps.clear();
         self.scroll_from_bottom = 0;
         let options = RunOptions {
             api_base_url: self.endpoints.api_base_url.clone(),
             token,
-            project_id: self.project.id.clone(),
+            project_id: match &self.target {
+                Target::Project(project) => project.id.clone(),
+                Target::Model(_) => String::new(),
+            },
             workspace: self.workspace.clone(),
-            input: prompt,
+            input: prompt.clone(),
             apply_changes: self.apply_changes,
             commands: CommandPolicy::Ask,
         };
+        let target = self.target.clone();
+        let history = self.history.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut observer = ChannelObserver { tx: tx.clone() };
-            let result = codex_division::orchestrate::run_blocking(&options, &mut observer)
-                .map_err(|err| err.to_string());
+            let result = match target {
+                Target::Project(_) => {
+                    codex_division::orchestrate::run_blocking(&options, &mut observer)
+                }
+                Target::Model(model) => codex_division::models::run_model_blocking(
+                    &options,
+                    &model,
+                    &history,
+                    &mut observer,
+                ),
+            }
+            .map_err(|err| err.to_string());
             let _ = tx.send(WorkerMsg::Finished(result));
         });
         self.running = Some(rx);
+        self.current = Some((prompt, Instant::now()));
         self.status = "実行中…".to_string();
     }
 
@@ -552,12 +719,17 @@ impl App {
                 if let Some(step) = self.steps.get_mut(number.saturating_sub(1)) {
                     step.status = StepStatus::Running;
                 }
-                self.status = format!("{number}/{total} {role} を実行中…");
                 self.push(LineKind::Text, "");
-                self.push(
-                    LineKind::Heading,
-                    format!("── {number}/{total} {role} — {title} ──"),
-                );
+                if matches!(self.target, Target::Model(_)) {
+                    self.status = format!("{role} が回答中…");
+                    self.push(LineKind::Heading, format!("◆ {role}"));
+                } else {
+                    self.status = format!("{number}/{total} {role} を実行中…");
+                    self.push(
+                        LineKind::Heading,
+                        format!("◆ {number}/{total} {role} — {title}"),
+                    );
+                }
             }
             RunEvent::Text(text) => self.push_stream(&text),
             RunEvent::StepFinished { number, error } => {
@@ -620,6 +792,16 @@ impl App {
 
     fn on_finished(&mut self, result: Result<RunSummary, String>) {
         self.mode = Mode::Input;
+        let current = self.current.take();
+        if let (Target::Model(_), Some((request, _)), Ok(summary)) =
+            (&self.target, current, &result)
+            && !summary.answer.trim().is_empty()
+        {
+            self.history.push(ModelTurn {
+                request,
+                answer: summary.answer.clone(),
+            });
+        }
         match result {
             Ok(summary) if !summary.succeeded() => {
                 let message = format!(
@@ -633,17 +815,16 @@ impl App {
                 self.status = message;
             }
             Ok(summary) => {
-                self.push(
-                    LineKind::Info,
-                    format!("完了しました（{} ステップ）。", summary.steps),
-                );
-                self.status = "完了。次の依頼を入力できます".to_string();
+                if matches!(self.target, Target::Project(_)) {
+                    self.push(
+                        LineKind::Info,
+                        format!("完了しました（{} ステップ）。", summary.steps),
+                    );
+                }
+                self.status = "完了".to_string();
             }
             Err(err) => {
-                self.push(
-                    LineKind::Error,
-                    format!("Division Project の実行に失敗しました: {err}"),
-                );
+                self.push(LineKind::Error, format!("実行に失敗しました: {err}"));
                 self.status = "失敗しました".to_string();
             }
         }
@@ -674,28 +855,24 @@ impl App {
                     self.status = "実行中…".to_string();
                 }
             }
-            Mode::PickProject { projects, state } => match key.code {
-                KeyCode::Up => state.select_previous(),
-                KeyCode::Down => state.select_next(),
+            Mode::Pick(picker) => match key.code {
+                KeyCode::Up => picker.move_by(-1),
+                KeyCode::Down => picker.move_by(1),
+                KeyCode::PageUp => picker.move_by(-10),
+                KeyCode::PageDown => picker.move_by(10),
                 KeyCode::Esc => self.mode = Mode::Input,
+                KeyCode::Backspace => {
+                    picker.filter.pop();
+                    picker.state.select(Some(0));
+                }
+                KeyCode::Char(c) if !ctrl => {
+                    picker.filter.push(c);
+                    picker.state.select(Some(0));
+                }
                 KeyCode::Enter => {
-                    let chosen = state
-                        .selected()
-                        .and_then(|index| projects.get(index))
-                        .map(selected);
-                    self.mode = Mode::Input;
-                    if let Some(project) = chosen {
-                        if let Err(err) = codex_division::projects::save_selected_project(
-                            &self.codex_home,
-                            &project,
-                        ) {
-                            self.push(
-                                LineKind::Error,
-                                format!("プロジェクトを保存できませんでした: {err}"),
-                            );
-                        }
-                        self.push(LineKind::Info, format!("プロジェクト: {}", project.name));
-                        self.project = project;
+                    if let Some(target) = picker.chosen() {
+                        self.mode = Mode::Input;
+                        self.switch_to(target);
                     }
                 }
                 _ => {}
@@ -718,6 +895,21 @@ impl App {
         }
     }
 
+    fn switch_to(&mut self, target: Target) {
+        if let Err(err) = target.save(&self.codex_home) {
+            self.push(
+                LineKind::Error,
+                format!("選択を保存できませんでした: {err}"),
+            );
+        }
+        self.status = match &target {
+            Target::Project(project) => format!("プロジェクト: {}", project.name),
+            Target::Model(model) => format!("単独モデル: {}", model.name),
+        };
+        self.steps.clear();
+        self.target = target;
+    }
+
     fn on_input_key(&mut self, key: KeyEvent, ctrl: bool) {
         match key.code {
             KeyCode::Enter => self.start_run(),
@@ -736,7 +928,8 @@ impl App {
             KeyCode::Down if ctrl => {
                 self.scroll_from_bottom = self.scroll_from_bottom.saturating_sub(1);
             }
-            KeyCode::Char('p') if ctrl => self.open_project_picker(),
+            KeyCode::Char('p') if ctrl => self.open_project_picker(""),
+            KeyCode::Char('o') if ctrl => self.open_model_picker(""),
             KeyCode::Char('a') if ctrl && self.running.is_none() => {
                 self.apply_changes = !self.apply_changes;
             }
@@ -745,6 +938,7 @@ impl App {
             }
             KeyCode::Char('l') if ctrl => {
                 self.log.clear();
+                self.history.clear();
                 self.log_open = false;
                 self.scroll_from_bottom = 0;
                 self.mirror(RemoteEvent::Clear {});
@@ -780,8 +974,11 @@ impl App {
         let info = RemoteSessionInfo {
             name: remote_session_name(&self.workspace),
             workspace: Some(self.workspace.display().to_string()),
-            project_id: Some(self.project.id.clone()),
-            project_name: Some(self.project.name.clone()),
+            project_id: match &self.target {
+                Target::Project(project) => Some(project.id.clone()),
+                Target::Model(_) => None,
+            },
+            project_name: Some(self.target.name().to_string()),
         };
         self.status = "リモート操作を準備しています…".to_string();
         match RemoteLink::start(&self.endpoints.api_base_url, tokens, &info) {
@@ -894,7 +1091,7 @@ impl App {
             status: self.status.clone(),
             running: self.running.is_some(),
             apply_changes: self.apply_changes,
-            project: self.project.name.clone(),
+            project: self.target.name().to_string(),
             approval: match &self.mode {
                 Mode::Approve { command, .. } => Some(command.clone()),
                 _ => None,
@@ -917,7 +1114,23 @@ impl App {
         }
     }
 
-    fn open_project_picker(&mut self) {
+    fn open_model_picker(&mut self, filter: &str) {
+        if self.running.is_some() {
+            self.status = "実行中はモデルを変更できません".to_string();
+            return;
+        }
+        let models = bearer_token(&self.codex_home, &self.endpoints)
+            .and_then(|token| list_models(&self.endpoints, &token));
+        match models {
+            Ok(models) => {
+                let rows = models.into_iter().map(Target::Model).collect();
+                self.mode = Mode::Pick(Picker::new("単独モデル", rows, &self.target, filter));
+            }
+            Err(err) => self.push(LineKind::Error, err),
+        }
+    }
+
+    fn open_project_picker(&mut self, filter: &str) {
         if self.running.is_some() {
             self.status = "実行中はプロジェクトを変更できません".to_string();
             return;
@@ -935,13 +1148,11 @@ impl App {
                 );
             }
             Ok(projects) => {
-                let current = projects
+                let rows = projects
                     .iter()
-                    .position(|project| project.id == self.project.id)
-                    .unwrap_or(0);
-                let mut state = ListState::default();
-                state.select(Some(current));
-                self.mode = Mode::PickProject { projects, state };
+                    .map(|project| Target::Project(selected(project)))
+                    .collect();
+                self.mode = Mode::Pick(Picker::new("プロジェクト", rows, &self.target, filter));
             }
             Err(err) => self.push(LineKind::Error, err),
         }
@@ -950,35 +1161,44 @@ impl App {
     // ── drawing ──────────────────────────────────────────────────────────
 
     fn draw(&mut self, frame: &mut Frame) {
-        let [header, body, input, footer] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Min(5),
-            Constraint::Length(3),
+        let theme = Theme::current();
+        let screen = frame.area();
+        frame.render_widget(Block::default().style(theme.canvas()), screen);
+        let area = screen.inner(Margin::new(1, 0));
+
+        // The borders, the `❯ ` prefix and a column on each side.
+        let input_width = usize::from(area.width.saturating_sub(6)).max(1);
+        let rows = theme::wrap_columns(&self.input, input_width);
+        let input_rows = rows.len().min(MAX_INPUT_ROWS);
+        let [body, status, input, footer] = Layout::vertical([
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(input_rows as u16 + 2),
             Constraint::Length(1),
         ])
-        .areas(frame.area());
-        self.draw_header(frame, header);
+        .areas(area);
 
         let steps_width = if self.steps.is_empty() || body.width < 70 {
             0
         } else {
-            (body.width / 3).clamp(24, 48)
+            (body.width / 3).clamp(24, 40)
         };
         let [steps, log] =
             Layout::horizontal([Constraint::Length(steps_width), Constraint::Min(10)]).areas(body);
         if steps_width > 0 {
-            self.draw_steps(frame, steps);
+            self.draw_steps(frame, steps, theme);
         }
-        self.draw_log(frame, log);
-        self.draw_input(frame, input);
-        self.draw_footer(frame, footer);
+        self.draw_log(frame, log, theme);
+        self.draw_status(frame, status, theme);
+        self.draw_input(frame, input, &rows[rows.len() - input_rows..], theme);
+        draw_footer(frame, footer, theme);
 
         match &mut self.mode {
-            Mode::Approve { command, .. } => draw_approval(frame, command),
-            Mode::PickProject { projects, state } => draw_picker(frame, projects, state),
+            Mode::Approve { command, .. } => draw_approval(frame, command, theme),
+            Mode::Pick(picker) => draw_picker(frame, picker, theme),
             Mode::RemotePairing => {
                 if let Some(remote) = &self.remote {
-                    draw_pairing(frame, &remote.qr, &remote.url);
+                    draw_pairing(frame, &remote.qr, &remote.url, theme);
                 } else {
                     self.mode = Mode::Input;
                 }
@@ -987,119 +1207,226 @@ impl App {
         }
     }
 
-    fn draw_header(&self, frame: &mut Frame, area: Rect) {
-        let apply = if self.apply_changes {
-            "ファイル変更: 適用".green()
-        } else {
-            "プレビュー: 変更・コマンド実行なし".cyan()
-        };
-        let lines = vec![
-            Line::from(vec![
-                " ORCHESTRA ".bold().red().reversed(),
-                "  ".into(),
-                self.project.name.clone().bold(),
-                "  ".into(),
-                apply,
-                if self.remote.is_some() {
-                    "  リモート操作: オン".magenta().bold()
-                } else {
-                    "".into()
-                },
-            ]),
-            Line::from(vec![
-                " ".into(),
-                self.workspace.display().to_string().dark_gray(),
-            ]),
-        ];
-        frame.render_widget(Paragraph::new(lines), area);
-    }
-
-    fn draw_steps(&self, frame: &mut Frame, area: Rect) {
-        let items: Vec<ListItem> = self
+    fn draw_steps(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        let done = self
             .steps
             .iter()
-            .enumerate()
-            .map(|(i, step)| {
-                let (mark, style) = match step.status {
-                    StepStatus::Pending => ("○", Style::default().fg(Color::DarkGray)),
-                    StepStatus::Running => ("●", Style::default().fg(Color::Yellow)),
-                    StepStatus::Done => ("✓", Style::default().fg(Color::Green)),
-                    StepStatus::Failed => ("✗", Style::default().fg(Color::Red)),
-                };
-                ListItem::new(vec![
-                    Line::from(vec![
-                        Span::styled(format!("{mark} "), style),
-                        Span::styled(format!("{}. {}", i + 1, step.role), style.bold()),
-                    ]),
-                    Line::from(format!("   {}", step.title)).dark_gray(),
-                ])
-            })
-            .collect();
-        let list = List::new(items).block(Block::default().borders(Borders::ALL).title(" 計画 "));
-        frame.render_widget(list, area);
+            .filter(|step| step.status == StepStatus::Done)
+            .count();
+        let title = Line::from(vec![
+            Span::styled("計画 ", Style::default().fg(theme.text).bold()),
+            Span::styled(
+                format!("{done}/{}", self.steps.len()),
+                Style::default().fg(theme.muted),
+            ),
+        ]);
+        let mut items = vec![ListItem::new(vec![title, Line::default()])];
+        items.extend(self.steps.iter().map(|step| {
+            let (mark, color, text) = match step.status {
+                StepStatus::Pending => ("○", theme.dim, theme.muted),
+                StepStatus::Running => ("◆", theme.running, theme.text),
+                StepStatus::Done => ("✓", theme.success, theme.text_soft),
+                StepStatus::Failed => ("✗", theme.error, theme.text_soft),
+            };
+            ListItem::new(vec![
+                Line::from(vec![
+                    Span::styled(format!("{mark} "), Style::default().fg(color)),
+                    Span::styled(step.role.clone(), Style::default().fg(text)),
+                ]),
+                Line::styled(format!("  {}", step.title), Style::default().fg(theme.dim)),
+            ])
+        }));
+        // Keep the running step in view when the plan is taller than the pane.
+        let running = self
+            .steps
+            .iter()
+            .rposition(|step| step.status != StepStatus::Pending);
+        let mut state = ListState::default();
+        state.select(running.map(|index| index + 1));
+        let list = List::new(items).block(
+            Block::default()
+                .borders(Borders::RIGHT)
+                .border_style(Style::default().fg(theme.border)),
+        );
+        frame.render_stateful_widget(list, area, &mut state);
     }
 
-    fn draw_log(&mut self, frame: &mut Frame, area: Rect) {
-        let lines: Vec<Line> = self
-            .log
-            .iter()
-            .map(|(kind, text)| Line::styled(text.clone(), kind.style()))
-            .collect();
-        let block = Block::default().borders(Borders::ALL).title(" 出力 ");
-        let inner = block.inner(area);
+    fn draw_log(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        let area = area.inner(Margin::new(1, 0));
+        let width = usize::from(area.width);
+        let mut lines = theme::hero_lines(theme, width, &self.workspace.display().to_string());
+        if self.log.is_empty() {
+            let slack = usize::from(area.height).saturating_sub(lines.len());
+            lines.splice(0..0, vec![Line::default(); slack / 3]);
+        }
+        let mut in_code = false;
+        for (kind, text) in &self.log {
+            if *kind == LineKind::Text {
+                lines.push(theme::answer_line(theme, text, &mut in_code));
+                continue;
+            }
+            in_code = false;
+            let style = kind.style(theme);
+            if *kind == LineKind::User {
+                // Fill the whole row, so a request reads as a block.
+                let text = text.strip_prefix("❯ ").unwrap_or(text);
+                let rows = theme::wrap_columns(text, width.saturating_sub(3).max(1));
+                for (index, row) in rows.into_iter().enumerate() {
+                    let mark = if index == 0 { "❯ " } else { "  " };
+                    let pad = width.saturating_sub(theme::text_width(&row) + 2);
+                    lines.push(Line::styled(
+                        format!("{mark}{row}{}", " ".repeat(pad)),
+                        style,
+                    ));
+                }
+            } else if let Some(rest) = text.strip_prefix("◆ ") {
+                lines.push(Line::from(vec![
+                    Span::styled("◆ ", Style::default().fg(theme.running)),
+                    Span::styled(rest.to_string(), style),
+                ]));
+            } else {
+                lines.push(Line::styled(text.clone(), style));
+            }
+        }
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-        let total = paragraph.line_count(inner.width);
-        let max_scroll = total.saturating_sub(inner.height as usize);
+        let total = paragraph.line_count(area.width);
+        let max_scroll = total.saturating_sub(area.height as usize);
         self.scroll_from_bottom = self.scroll_from_bottom.min(max_scroll);
         let top = max_scroll - self.scroll_from_bottom;
-        let paragraph = paragraph
-            .block(block)
-            .scroll((u16::try_from(top).unwrap_or(u16::MAX), 0));
+        let paragraph = paragraph.scroll((u16::try_from(top).unwrap_or(u16::MAX), 0));
         frame.render_widget(paragraph, area);
     }
 
-    fn draw_input(&self, frame: &mut Frame, area: Rect) {
-        let title = if self.running.is_some() {
-            " 依頼（実行中） "
-        } else {
-            " 依頼 "
-        };
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(title)
-            .border_style(if self.running.is_some() {
-                Style::default().fg(Color::DarkGray)
-            } else {
-                Style::default().fg(Color::Cyan)
-            });
-        let inner = block.inner(area);
-        // Show the end of long input.
-        let width = Line::from(self.input.as_str()).width();
-        let visible = inner.width.saturating_sub(1) as usize;
-        let mut shown: &str = &self.input;
-        while Line::from(shown).width() > visible {
-            let mut chars = shown.chars();
-            chars.next();
-            shown = chars.as_str();
+    fn draw_status(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        let mut spans = vec![Span::raw(" ")];
+        let mut color = theme.muted;
+        if let (Some(_), Some((_, started))) = (&self.running, &self.current) {
+            let elapsed = started.elapsed();
+            let frame = (elapsed.as_millis() / 100) as usize % SPINNER.len();
+            spans.push(Span::styled(
+                format!("{} ", SPINNER[frame]),
+                Style::default().fg(theme.running),
+            ));
+            spans.push(Span::styled(
+                format!("{}s  ", elapsed.as_secs()),
+                Style::default().fg(theme.dim),
+            ));
+            color = theme.text_soft;
         }
-        frame.render_widget(Paragraph::new(shown.to_string()).block(block), area);
-        if matches!(self.mode, Mode::Input) {
-            let x = inner.x + Line::from(shown).width().min(width) as u16;
-            frame.set_cursor_position(Position::new(x, inner.y));
-        }
+        spans.push(Span::styled(
+            self.status.clone(),
+            Style::default().fg(color),
+        ));
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
-    fn draw_footer(&self, frame: &mut Frame, area: Rect) {
-        let keys = " Enter 実行 · Ctrl+P プロジェクト · Ctrl+A 適用切替 · Ctrl+R リモート（QR） · PgUp/PgDn スクロール · Ctrl+L 消去 · Ctrl+C 終了";
-        let line = Line::from(vec![
+    /// The request box. Its top border names the folder and its bottom border what runs
+    /// the request.
+    fn draw_input(&self, frame: &mut Frame, area: Rect, rows: &[String], theme: &Theme) {
+        let active = matches!(self.mode, Mode::Input) && self.running.is_none();
+        let (border, prefix) = if active {
+            (theme.border_active, theme.text)
+        } else {
+            (theme.border, theme.dim)
+        };
+        let folder = self.workspace.display().to_string();
+        let folder = theme::keep_end(&folder, usize::from(area.width.saturating_sub(8)));
+        let muted = Style::default().fg(theme.muted);
+        let mut info = vec![
+            Span::raw(" "),
             Span::styled(
-                format!(" {} ", self.status),
-                Style::default().fg(Color::Cyan),
+                self.target.name().to_string(),
+                Style::default().fg(theme.model),
             ),
-            keys.dark_gray(),
-        ]);
-        frame.render_widget(Paragraph::new(line), area);
+        ];
+        if !self.target.detail().is_empty() {
+            info.push(Span::styled(format!(" · {}", self.target.detail()), muted));
+        }
+        if !self.apply_changes {
+            info.push(Span::styled(" · ", muted));
+            info.push(Span::styled(
+                "プレビュー",
+                Style::default().fg(theme.preview),
+            ));
+        }
+        if self.remote.is_some() {
+            info.push(Span::styled(" · ", muted));
+            info.push(Span::styled(
+                "リモート操作",
+                Style::default().fg(theme.running),
+            ));
+        }
+        info.push(Span::raw(" "));
+        let block = theme
+            .panel(border)
+            .title_top(Line::styled(format!(" {folder} "), muted))
+            .title_bottom(Line::from(info));
+        let inner = block.inner(area).inner(Margin::new(1, 0));
+        frame.render_widget(block, area);
+
+        let mut lines: Vec<Line> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                Line::from(vec![
+                    Span::styled(
+                        if index == 0 { "❯ " } else { "  " },
+                        Style::default().fg(prefix).bold(),
+                    ),
+                    Span::styled(row.clone(), Style::default().fg(theme.text)),
+                ])
+            })
+            .collect();
+        if self.input.is_empty()
+            && let Some(line) = lines.first_mut()
+        {
+            line.push_span(Span::styled(
+                "何を作りますか？",
+                Style::default().fg(theme.dim),
+            ));
+        }
+        frame.render_widget(Paragraph::new(lines), inner);
+        if matches!(self.mode, Mode::Input)
+            && let Some(last) = rows.last()
+        {
+            let x = inner.x + 2 + theme::text_width(last) as u16;
+            let y = inner.y + rows.len().saturating_sub(1) as u16;
+            frame.set_cursor_position(Position::new(
+                x.min(area.right().saturating_sub(2)),
+                y.min(area.bottom().saturating_sub(1)),
+            ));
+        }
     }
+}
+
+fn draw_footer(frame: &mut Frame, area: Rect, theme: &Theme) {
+    // The keys at the end are the first to go on a narrow screen.
+    let keys = [
+        ("Enter", "実行"),
+        ("Ctrl+O", "モデル"),
+        ("Ctrl+P", "プロジェクト"),
+        ("Ctrl+A", "適用切替"),
+        ("Ctrl+R", "リモート"),
+        ("Ctrl+C", "終了"),
+        ("PgUp/PgDn", "スクロール"),
+        ("Ctrl+L", "消去"),
+    ];
+    frame.render_widget(Paragraph::new(key_hints(&keys, theme)), area);
+}
+
+fn key_hints(keys: &[(&'static str, &'static str)], theme: &Theme) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    for (index, (key, label)) in keys.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" │ ", Style::default().fg(theme.border)));
+        }
+        spans.push(Span::styled(*key, Style::default().fg(theme.text_soft)));
+        spans.push(Span::styled(
+            format!(" {label}"),
+            Style::default().fg(theme.dim),
+        ));
+    }
+    Line::from(spans)
 }
 
 /// Asks the terminal to put `text` on the clipboard (OSC 52). Windows Terminal, iTerm2 and most
@@ -1142,7 +1469,7 @@ fn qr_lines(qr: &[Vec<bool>]) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn draw_pairing(frame: &mut Frame, qr: &[Vec<bool>], url: &str) {
+fn draw_pairing(frame: &mut Frame, qr: &[Vec<bool>], url: &str, theme: &Theme) {
     let mut lines = Vec::new();
     let qr_rows = qr_lines(qr);
     let qr_width = qr_rows.first().map_or(0, Line::width);
@@ -1153,18 +1480,19 @@ fn draw_pairing(frame: &mut Frame, qr: &[Vec<bool>], url: &str) {
     if fits {
         lines.extend(qr_rows);
     } else if !qr.is_empty() {
-        lines.push(Line::from("ウィンドウを大きくすると QR コードが表示されます。").dark_gray());
+        lines
+            .push(Line::from("ウィンドウを大きくすると QR コードが表示されます。").fg(theme.muted));
         lines.push(Line::from(""));
     }
-    lines.push(Line::from(url.to_string()).cyan());
-    lines.push(Line::from(vec![
-        "Esc".bold(),
-        " 閉じる  ".into(),
-        "c".bold(),
-        " URL をコピー  ".into(),
-        "x".bold().red(),
-        " リモート操作をオフ".into(),
-    ]));
+    lines.push(Line::from(url.to_string()).fg(theme.text));
+    lines.push(key_hints(
+        &[
+            ("Esc", "閉じる"),
+            ("c", "URL をコピー"),
+            ("x", "リモート操作をオフ"),
+        ],
+        theme,
+    ));
     let width = (qr_width.max(60) + 4).min(area.width as usize) as u16;
     let height =
         (lines.len() + 2 + url.len() / width.max(1) as usize).min(area.height as usize) as u16;
@@ -1174,10 +1502,9 @@ fn draw_pairing(frame: &mut Frame, qr: &[Vec<bool>], url: &str) {
         .alignment(ratatui::layout::Alignment::Center)
         .wrap(Wrap { trim: false })
         .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" リモート操作 — スマートフォンのカメラで読み取り ")
-                .border_style(Style::default().fg(Color::Magenta)),
+            theme
+                .panel(theme.border_active)
+                .title(" リモート操作 — スマートフォンのカメラで読み取り "),
         );
     frame.render_widget(paragraph, popup);
 }
@@ -1208,50 +1535,111 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-fn draw_approval(frame: &mut Frame, command: &str) {
-    let area = centered(frame.area(), 70, 7);
-    frame.render_widget(Clear, area);
-    let text = vec![
-        Line::from("エージェントが次のコマンドを実行しようとしています:"),
-        Line::from(""),
-        Line::from(format!("  {command}")).cyan(),
-        Line::from(""),
-        Line::from(vec![
-            "y".bold().green(),
-            " 実行  ".into(),
-            "n".bold().red(),
-            " 実行しない".into(),
-        ]),
-    ];
-    let paragraph = Paragraph::new(text).wrap(Wrap { trim: false }).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(" コマンドの確認 ")
-            .border_style(Style::default().fg(Color::Yellow)),
+fn draw_approval(frame: &mut Frame, command: &str, theme: &Theme) {
+    let screen = frame.area();
+    let width = screen.width.min(76);
+    let rows = theme::wrap_columns(command, usize::from(width.saturating_sub(6)).max(1));
+    let area = centered(
+        screen,
+        width,
+        u16::try_from(rows.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(6),
     );
-    frame.render_widget(paragraph, area);
+    frame.render_widget(Clear, area);
+    let block = theme.panel(theme.command).title(" コマンドの確認 ");
+    let inner = block.inner(area).inner(Margin::new(1, 0));
+    frame.render_widget(block, area);
+    // The keys keep their row however long the command is.
+    let [text, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    let mut lines = vec![
+        Line::from("次のコマンドを実行しますか？").fg(theme.text),
+        Line::default(),
+    ];
+    lines.extend(rows.iter().enumerate().map(|(index, row)| {
+        let mark = if index == 0 { "$ " } else { "  " };
+        Line::from(format!("{mark}{row}")).fg(theme.command)
+    }));
+    frame.render_widget(Paragraph::new(lines), text);
+    let hints = key_hints(&[("y", "実行"), ("n", "実行しない")], theme);
+    frame.render_widget(Paragraph::new(hints), keys);
 }
 
-fn draw_picker(frame: &mut Frame, projects: &[DivisionProject], state: &mut ListState) {
-    let height = u16::try_from(projects.len())
+fn draw_picker(frame: &mut Frame, picker: &mut Picker, theme: &Theme) {
+    let screen = frame.area();
+    // Sized by the full list, so the box does not jump while typing.
+    let height = u16::try_from(picker.rows.len())
         .unwrap_or(u16::MAX)
-        .saturating_add(2)
-        .min(20);
-    let area = centered(frame.area(), 60, height);
+        .saturating_add(6)
+        .min(24);
+    let area = centered(screen, 72, height);
     frame.render_widget(Clear, area);
-    let items: Vec<ListItem> = projects
-        .iter()
-        .map(|project| ListItem::new(project.display_name().to_string()))
+    let block = theme.panel(theme.border_active).title(Line::styled(
+        format!(" {} ", picker.title),
+        Style::default().fg(theme.text).bold(),
+    ));
+    let inner = block.inner(area).inner(Margin::new(1, 0));
+    frame.render_widget(block, area);
+    let [search, _, list, _, keys] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(0),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+
+    let mut line = Line::from(Span::styled("❯ ", Style::default().fg(theme.text).bold()));
+    if picker.filter.is_empty() {
+        line.push_span(Span::styled(
+            "入力して絞り込み",
+            Style::default().fg(theme.dim),
+        ));
+    } else {
+        line.push_span(Span::styled(
+            picker.filter.clone(),
+            Style::default().fg(theme.text),
+        ));
+    }
+    frame.render_widget(Paragraph::new(line), search);
+    let x = search.x + 2 + theme::text_width(&picker.filter) as u16;
+    frame.set_cursor_position(Position::new(
+        x.min(search.right().saturating_sub(1)),
+        search.y,
+    ));
+
+    let width = usize::from(list.width).saturating_sub(2);
+    let items: Vec<ListItem> = picker
+        .matches()
+        .into_iter()
+        .map(|row| {
+            // The ID tells apart models that share a display name.
+            let detail = match row {
+                Target::Project(_) => String::new(),
+                Target::Model(model) if model.id == model.name => model.provider.clone(),
+                Target::Model(model) => format!("{}  {}", model.id, model.provider),
+            };
+            let used = theme::text_width(row.name()) + theme::text_width(&detail);
+            ListItem::new(Line::from(vec![
+                Span::styled(row.name().to_string(), Style::default().fg(theme.text_soft)),
+                Span::raw(" ".repeat(width.saturating_sub(used).max(1))),
+                Span::styled(detail, Style::default().fg(theme.dim)),
+            ]))
+        })
         .collect();
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" プロジェクト（↑↓ で選択、Enter で決定、Esc で閉じる） "),
-        )
-        .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan))
-        .highlight_symbol("› ");
-    frame.render_stateful_widget(list, area, state);
+    if items.is_empty() {
+        frame.render_widget(
+            Paragraph::new("一致するものがありません").fg(theme.muted),
+            list,
+        );
+    } else {
+        let widget = List::new(items)
+            .highlight_style(Style::default().bg(theme.bg_selected))
+            .highlight_symbol("❯ ");
+        frame.render_stateful_widget(widget, list, &mut picker.state);
+    }
+    let hints = [("↑↓", "移動"), ("Enter", "決定"), ("Esc", "閉じる")];
+    frame.render_widget(Paragraph::new(key_hints(&hints, theme)), keys);
 }
 
 #[cfg(test)]
@@ -1260,17 +1648,30 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     fn app() -> App {
-        let mut app = App::new(
+        App::new(
             PathBuf::from("/tmp/home"),
             DivisionAuthEndpoints::default(),
             PathBuf::from("/tmp/work"),
-            SelectedProject {
+            Target::Project(SelectedProject {
                 id: "p1".into(),
                 name: "Main".into(),
-            },
-        );
-        app.log.clear();
-        app
+            }),
+        )
+    }
+
+    fn model(id: &str, provider: &str) -> Target {
+        Target::Model(DivisionModel {
+            id: id.into(),
+            name: id.to_uppercase(),
+            provider: provider.into(),
+        })
+    }
+
+    fn screen(app: &mut App, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal.backend().to_string()
     }
 
     fn texts(app: &App) -> Vec<&str> {
@@ -1430,14 +1831,95 @@ mod tests {
     }
 
     #[test]
-    fn renders_without_panicking() {
+    fn renders_at_every_size() {
         let mut app = app();
+        app.push(LineKind::User, format!("❯ {}", "依頼".repeat(60)));
         app.push(LineKind::Heading, "見出し");
         app.push_stream("本文のテキスト");
-        let backend = ratatui::backend::TestBackend::new(80, 20);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
-        let rendered = format!("{:?}", terminal.backend().buffer());
-        assert!(rendered.contains("ORCHESTRA"));
+        app.input = "長い入力".repeat(80);
+        app.steps.push(Step {
+            role: "coder".into(),
+            title: "write".into(),
+            status: StepStatus::Running,
+        });
+        for (width, height) in [(1, 1), (8, 4), (30, 10), (80, 24), (200, 60)] {
+            app.mode = Mode::Input;
+            screen(&mut app, width, height);
+            let (reply, _answer) = mpsc::channel();
+            app.mode = Mode::Approve {
+                command: "echo ".repeat(200),
+                reply,
+            };
+            screen(&mut app, width, height);
+            let rows = vec![model("grok-4.7", "xAI")];
+            app.mode = Mode::Pick(Picker::new("単独モデル", rows, &app.target, ""));
+            screen(&mut app, width, height);
+        }
+    }
+
+    #[test]
+    fn start_screen_shows_the_card_and_what_runs_requests() {
+        let mut app = app();
+        let start = screen(&mut app, 100, 30);
+        assert!(start.contains("Orchestra CLI"));
+        assert!(start.contains("Main · Division Project"));
+        app.target = model("grok-4.7", "xAI");
+        app.apply_changes = false;
+        assert!(screen(&mut app, 100, 30).contains("GROK-4.7 · xAI"));
+    }
+
+    #[test]
+    fn picker_filters_by_words_and_switches_the_target() {
+        let home = tempfile::tempdir().unwrap();
+        let mut app = app();
+        app.codex_home = home.path().to_path_buf();
+        let rows = vec![
+            model("claude-opus-5-6", "Anthropic"),
+            model("grok-4.6", "xAI"),
+            model("grok-4.7", "xAI"),
+        ];
+        app.mode = Mode::Pick(Picker::new("単独モデル", rows, &app.target, ""));
+        for c in "xai 4".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        // Moving past the end stays on the last match.
+        for _ in 0..5 {
+            app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.target, model("grok-4.7", "xAI"));
+        let saved = codex_division::models::load_selected_model(home.path()).unwrap();
+        assert_eq!(saved.map(Target::Model), Some(app.target.clone()));
+
+        app.switch_to(Target::Project(SelectedProject {
+            id: "p1".into(),
+            name: "Main".into(),
+        }));
+        assert_eq!(
+            codex_division::models::load_selected_model(home.path()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn only_model_runs_are_remembered_for_the_next_request() {
+        let mut app = app();
+        let summary = RunSummary {
+            answer: "回答".to_string(),
+            ..RunSummary::default()
+        };
+        app.target = model("grok-4.7", "xAI");
+        app.current = Some(("質問".to_string(), Instant::now()));
+        app.on_finished(Ok(summary));
+        assert_eq!(
+            app.history,
+            vec![ModelTurn {
+                request: "質問".to_string(),
+                answer: "回答".to_string(),
+            }]
+        );
+        app.current = Some(("失敗".to_string(), Instant::now()));
+        app.on_finished(Err("network".to_string()));
+        assert_eq!(app.history.len(), 1);
     }
 }
