@@ -1,9 +1,20 @@
 name: Orchestra npm release retry
 
 # GitHub cancels a macOS build that gets no machine within about 15 minutes, and
-# publishing needs every platform. Once an hour, rerun only the jobs of the
-# newest release run on main that never got a machine, until they all pass.
+# publishing needs every platform. Rerun only the jobs of the newest release run
+# on main that never got a machine, 30 minutes after each failed attempt, until
+# they all pass. GitHub starts schedules of this repository hours late, so the
+# job starts with a failed release and keeps watching; the schedule resumes it.
 on:
+  workflow_run:
+    workflows: [Orchestra npm release]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/orchestra-npm-retry.yml"
+      - ".github/scripts/retry_orchestra_npm.py"
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
@@ -19,19 +30,22 @@ permissions: {}
 
 jobs:
   retry:
-    if: github.repository == 'tapiocaTakeshi/orchestra-cli'
+    if: >-
+      github.repository == 'tapiocaTakeshi/orchestra-cli' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 330
     permissions:
       actions: write
       contents: read
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: main
           persist-credentials: false
           sparse-checkout: .github/scripts
       - name: Rerun release jobs that never got a runner
         env:
           GH_TOKEN: ${{ github.token }}
-          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
-        run: python3 .github/scripts/retry_orchestra_npm.py $DRY_RUN
+          WATCH: ${{ !inputs.dry_run && '--watch' || '' }}
+        run: python3 .github/scripts/retry_orchestra_npm.py $WATCH
